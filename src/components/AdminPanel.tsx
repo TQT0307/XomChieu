@@ -44,20 +44,6 @@ import {
   parseStoredEditHistories
 } from '../utils/adminStorage';
 import { ADMIN_CONTENT_TABS } from '../utils/adminNavigation';
-import {
-  MAX_HIGHLIGHT_IMAGES,
-  MAX_HIGHLIGHT_VIDEOS,
-  MAX_HIGHLIGHT_VIDEO_BYTES,
-  MAX_HIGHLIGHT_VIDEO_MB,
-  MAX_HIGHLIGHT_VIDEO_SECONDS,
-  RECOMMENDED_DIRECT_VIDEO_MB,
-  getHighlightMediaCounts,
-  getHighlightMediaKind,
-  getHighlightVideoEmbedUrl,
-  getHighlightVideoProviderLabel,
-  isDirectVideoUrl,
-  validateHighlightMediaUrls
-} from '../../shared/highlightMedia';
 
 const AdminAnalyticsPanel = React.lazy(() => import('./AdminAnalyticsPanel'));
 
@@ -72,6 +58,7 @@ const adminBundledBannerImages: Record<string, string> = {
 const resolveAdminBannerImage = (image?: string) =>
   (image && adminBundledBannerImages[image]) || image || defaultBanner1;
 
+const MAX_HIGHLIGHT_IMAGES = 50;
 const MAX_SOURCE_IMAGE_BYTES = 15 * 1024 * 1024;
 const TARGET_STORED_IMAGE_BYTES = 620 * 1024;
 const HARD_STORED_IMAGE_BYTES = 650 * 1024;
@@ -207,56 +194,6 @@ async function uploadHighlightImageDataUrl(dataUrl: string): Promise<string> {
 
 async function compressAndUploadHighlightImage(file: File): Promise<string> {
   return uploadHighlightImageDataUrl(await compressHighlightImage(file));
-}
-
-const readVideoDurationSeconds = (file: File) => new Promise<number>((resolve, reject) => {
-  const objectUrl = URL.createObjectURL(file);
-  const video = document.createElement('video');
-  const cleanup = () => {
-    video.removeAttribute('src');
-    video.load();
-    URL.revokeObjectURL(objectUrl);
-  };
-  const timeoutId = window.setTimeout(() => {
-    cleanup();
-    reject(new Error('Không đọc được thời lượng clip. Hãy thử file MP4/WebM khác.'));
-  }, 10000);
-  video.preload = 'metadata';
-  video.onloadedmetadata = () => {
-    window.clearTimeout(timeoutId);
-    const duration = video.duration;
-    cleanup();
-    if (!Number.isFinite(duration) || duration <= 0) {
-      reject(new Error('Clip không có thời lượng hợp lệ.'));
-      return;
-    }
-    resolve(duration);
-  };
-  video.onerror = () => {
-    window.clearTimeout(timeoutId);
-    cleanup();
-    reject(new Error('Trình duyệt không đọc được clip MP4/WebM này.'));
-  };
-  video.src = objectUrl;
-});
-
-async function uploadHighlightVideo(file: File, durationSeconds: number): Promise<string> {
-  const response = await fetch('/api/media/video', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dataUrl: await blobToDataUrl(file), durationSeconds })
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || typeof result.url !== 'string') {
-    const summary = typeof result.error === 'string' && result.error.trim()
-      ? result.error.trim()
-      : 'Không thể lưu clip vào Firebase Storage.';
-    const technicalDetail = typeof result.message === 'string' ? result.message.trim() : '';
-    throw new Error(technicalDetail && technicalDetail !== summary
-      ? `${summary} Chi tiết Firebase: ${technicalDetail}`
-      : summary);
-  }
-  return result.url;
 }
 
 interface AdminPanelProps {
@@ -1196,7 +1133,6 @@ export default function AdminPanel({
   const [clubForm, setClubForm] = useState<Partial<Club>>({});
   const [highlightForm, setHighlightForm] = useState<Partial<Highlight>>({ mediaUrls: [], mediaNotes: [] });
   const [isUploadingHighlightMedia, setIsUploadingHighlightMedia] = useState(false);
-  const [isUploadingHighlightVideo, setIsUploadingHighlightVideo] = useState(false);
   const [highlightUploadProgress, setHighlightUploadProgress] = useState<{ current: number; total: number } | null>(null);
   const [webConfigForm, setWebConfigForm] = useState<WebConfig>(webConfig);
   const savedAchievementTournamentNames = useMemo(() => Array.from(new Set(
@@ -1209,70 +1145,11 @@ export default function AdminPanel({
     ].filter((name): name is string => Boolean(name))
   )).sort((a, b) => a.localeCompare(b, 'vi')), [achievements, highlights, tournaments]);
 
-  const handleHighlightVideoUpload = async (file: File, replaceIndex?: number) => {
-    if (isUploadingHighlightMedia || isUploadingHighlightVideo) return;
-
-    const extension = file.name.split('.').pop()?.toLowerCase();
-    const normalizedType = file.type.toLowerCase() ||
-      (extension === 'mp4' ? 'video/mp4' : extension === 'webm' ? 'video/webm' : '');
-    if (!['video/mp4', 'video/webm'].includes(normalizedType)) {
-      showToast('Chỉ chấp nhận clip MP4 hoặc WebM.', 'error');
-      return;
-    }
-    const typedFile = file.type === normalizedType
-      ? file
-      : new File([file], file.name, { type: normalizedType, lastModified: file.lastModified });
-    if (file.size <= 0 || file.size > MAX_HIGHLIGHT_VIDEO_BYTES) {
-      showToast('Clip từ máy phải nhỏ hơn ' + MAX_HIGHLIGHT_VIDEO_MB + ' MB.', 'error');
-      return;
-    }
-
-    const counts = getHighlightMediaCounts(highlightForm.mediaUrls);
-    const replacingVideo = replaceIndex !== undefined &&
-      getHighlightMediaKind(highlightForm.mediaUrls?.[replaceIndex] || '') === 'video';
-    if (counts.videos + (replacingVideo ? 0 : 1) > MAX_HIGHLIGHT_VIDEOS) {
-      showToast('Mỗi Highlight được lưu tối đa ' + MAX_HIGHLIGHT_VIDEOS + ' clip.', 'error');
-      return;
-    }
-
-    setIsUploadingHighlightVideo(true);
-    try {
-      const durationSeconds = await readVideoDurationSeconds(typedFile);
-      if (durationSeconds > MAX_HIGHLIGHT_VIDEO_SECONDS + 0.25) {
-        throw new Error('Clip từ máy không được dài quá ' + MAX_HIGHLIGHT_VIDEO_SECONDS + ' giây.');
-      }
-      const uploadedUrl = await uploadHighlightVideo(typedFile, durationSeconds);
-      setHighlightForm(previous => {
-        const pairs = (previous.mediaUrls || []).map((url, index) => ({
-          url,
-          note: previous.mediaNotes?.[index] || ''
-        }));
-        if (replaceIndex !== undefined) {
-          while (pairs.length <= replaceIndex) pairs.push({ url: '', note: '' });
-          pairs[replaceIndex] = { ...pairs[replaceIndex], url: uploadedUrl };
-        } else {
-          pairs.push({ url: uploadedUrl, note: '' });
-        }
-        const nonEmptyPairs = pairs.filter(item => item.url.trim() !== '');
-        return {
-          ...previous,
-          mediaUrls: nonEmptyPairs.map(item => item.url),
-          mediaNotes: nonEmptyPairs.map(item => item.note)
-        };
-      });
-      showToast('Đã lưu clip ' + Math.ceil(durationSeconds) + ' giây vào Firebase Storage.', 'success');
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Không thể tải clip lên Firebase Storage.', 'error');
-    } finally {
-      setIsUploadingHighlightVideo(false);
-    }
-  };
-
   const handleHighlightImageUpload = async (files: File[], replaceIndex?: number) => {
-    if (isUploadingHighlightMedia || isUploadingHighlightVideo || files.length === 0) return;
+    if (isUploadingHighlightMedia || files.length === 0) return;
 
     const selectedFiles = replaceIndex === undefined ? files : files.slice(0, 1);
-    const existingImageCount = getHighlightMediaCounts(highlightForm.mediaUrls).images;
+    const existingImageCount = (highlightForm.mediaUrls || []).filter(url => url.trim() !== '').length;
     if (replaceIndex === undefined && existingImageCount + selectedFiles.length > MAX_HIGHLIGHT_IMAGES) {
       showToast(`Mỗi Highlight được lưu tối đa ${MAX_HIGHLIGHT_IMAGES} ảnh.`, 'error');
       return;
@@ -1659,7 +1536,7 @@ export default function AdminPanel({
     });
     setAchievementForm({ id: '', title: '', unit: '', medalType: 'Vàng', date: new Date().toISOString().split('T')[0], status: true, image: '', memberIds: [], tournamentId: '', tournamentName: '', year: new Date().getFullYear().toString(), meaning: '', journey: '', honorTitle: '', honorQuote: '', honorAttribution: '' });
     setTournamentForm({ id: '', name: '', date: '', location: '', status: 'sắp diễn ra', image: '', googleMapPlaceName: '', googleMapUrl: '' });
-    setClubForm({ id: '', name: '', headCoach: '', address: '', trainingDays: '', trainingHours: '', status: true, image: '', coachIds: [], googleMapPlaceName: '', googleMapUrl: '' });
+    setClubForm({ id: '', name: '', trainingCourse: 'fundamentals', headCoach: '', address: '', trainingDays: '', trainingHours: '', status: true, image: '', coachIds: [], googleMapPlaceName: '', googleMapUrl: '' });
     setHighlightForm({ id: '', title: '', athleteName: '', athleteIds: [], mediaType: 'video', status: true, thumbnail: '', mediaUrls: [''], mediaNotes: [''], tournamentId: '', tournamentName: '' });
   };
 
@@ -1780,6 +1657,7 @@ export default function AdminPanel({
         const associatedCoachIds = coaches.filter(c => c.clubId === item.id).map(c => c.id);
         setClubForm({
           coachIds: item.coachIds ? item.coachIds : associatedCoachIds,
+          trainingCourse: item.trainingCourse === 'self-defense-competition' ? 'self-defense-competition' : 'fundamentals',
           googleMapUrl: item.googleMapUrl || '',
           ...item
         });
@@ -1798,7 +1676,7 @@ export default function AdminPanel({
           athleteIds,
           mediaUrls: item.mediaUrls && item.mediaUrls.length > 0 ? item.mediaUrls : [''],
           mediaNotes: (item.mediaUrls && item.mediaUrls.length > 0 ? item.mediaUrls : [''])
-            .map((_: string, index: number) => item.mediaNotes?.[index] || '')
+            .map((_, index) => item.mediaNotes?.[index] || '')
         });
         setTypedHighlightAthleteId(athleteIds[0] || '');
         break;
@@ -2041,6 +1919,7 @@ export default function AdminPanel({
       const finalClubForm = {
         ...clubForm,
         id,
+        trainingCourse: clubForm.trainingCourse === 'self-defense-competition' ? 'self-defense-competition' : 'fundamentals',
         address: clubAddress,
         googleMapPlaceName: clubPlaceName,
         googleMapUrl: buildGoogleMapsEmbedUrl(clubForm.googleMapUrl, clubMapQuery)
@@ -2072,8 +1951,8 @@ export default function AdminPanel({
         showToast('Cập nhật câu lạc bộ thành công!', 'success');
       }
     } else if (activeTab === 'highlights') {
-      if (isUploadingHighlightMedia || isUploadingHighlightVideo) {
-        showToast('Vui lòng chờ ảnh/clip tải xong rồi mới bấm Lưu dữ liệu.', 'info');
+      if (isUploadingHighlightMedia) {
+        showToast('Vui lòng chờ ảnh tải xong rồi mới bấm Lưu dữ liệu.', 'info');
         return;
       }
       const id = highlightForm.id?.trim() || '';
@@ -2081,9 +1960,8 @@ export default function AdminPanel({
       const mediaPairs = (highlightForm.mediaUrls || [])
         .map((url, index) => ({ url: url.trim(), note: highlightForm.mediaNotes?.[index]?.trim() || '' }))
         .filter(item => item.url !== '');
-      const mediaValidationError = validateHighlightMediaUrls(mediaPairs.map(item => item.url));
-      if (mediaValidationError) {
-        showToast(mediaValidationError, 'error');
+      if (mediaPairs.length > MAX_HIGHLIGHT_IMAGES) {
+        showToast(`Mỗi Highlight được lưu tối đa ${MAX_HIGHLIGHT_IMAGES} ảnh.`, 'error');
         return;
       }
 
@@ -2130,17 +2008,9 @@ export default function AdminPanel({
 
       const finalMediaUrls = mediaPairs.map(item => item.url);
       const finalMediaNotes = mediaPairs.map(item => item.note);
-      const finalMediaCounts = getHighlightMediaCounts(finalMediaUrls);
-      const finalHighlightForm = {
-        ...highlightForm,
-        contentType: highlightForm.contentType || 'thi đấu',
-        mediaType: finalMediaCounts.videos > 0 ? 'video' as const : 'ảnh' as const,
-        mediaUrls: finalMediaUrls,
-        mediaNotes: finalMediaNotes
-      };
       if (editId === null) {
         if (highlights.some(h => h.id === id)) { showToast('ID này đã tồn tại!', 'error'); return; }
-        setHighlights(prev => [...prev, finalHighlightForm as Highlight]);
+        setHighlights(prev => [...prev, { ...highlightForm, mediaUrls: finalMediaUrls, mediaNotes: finalMediaNotes } as Highlight]);
         addLog('Thêm', 'highlights', `Đã thêm Highlight mới: "${highlightForm.title}" (ID: ${id})`);
         showToast('Thêm highlight mới thành công!', 'success');
       } else {
@@ -2148,7 +2018,7 @@ export default function AdminPanel({
           showToast('Mã ID mới này đã tồn tại trên hệ thống!', 'error');
           return;
         }
-        setHighlights(prev => prev.map(h => h.id === editId ? { ...h, ...finalHighlightForm, id } as Highlight : h));
+        setHighlights(prev => prev.map(h => h.id === editId ? { ...h, ...highlightForm, id, mediaUrls: finalMediaUrls, mediaNotes: finalMediaNotes } as Highlight : h));
         addLog('Sửa', 'highlights', `Đã cập nhật Highlight: "${highlightForm.title}" (ID: ${id})`);
         showToast('Cập nhật highlight thành công!', 'success');
       }
@@ -2751,74 +2621,14 @@ export default function AdminPanel({
     label: account.name,
     meta: `${account.username} • ${account.role === 'super' ? 'Admin chính' : 'Admin phụ'}`
   })), [adminAccounts]);
-  const filteredAdminAccounts = useMemo(() => adminAccounts.filter(account => matchesSmartSearch(
-    searchQuery,
-    account.id,
-    account.name,
-    account.username,
-    account.role,
-    account.permissions
-  )), [adminAccounts, searchQuery]);
-  const [adminAccountPage, setAdminAccountPage] = useState(1);
-  const ADMIN_ACCOUNT_PAGE_SIZE = 15;
-  const adminAccountPageCount = Math.max(
-    1,
-    Math.ceil(filteredAdminAccounts.length / ADMIN_ACCOUNT_PAGE_SIZE)
-  );
-  const pagedAdminAccounts = useMemo(
-    () => filteredAdminAccounts.slice(
-      (adminAccountPage - 1) * ADMIN_ACCOUNT_PAGE_SIZE,
-      adminAccountPage * ADMIN_ACCOUNT_PAGE_SIZE
-    ),
-    [adminAccountPage, filteredAdminAccounts]
-  );
-
-  useEffect(() => {
-    setAdminAccountPage(1);
-  }, [searchQuery]);
-
-  useEffect(() => {
-    if (adminAccountPage > adminAccountPageCount) {
-      setAdminAccountPage(adminAccountPageCount);
-    }
-  }, [adminAccountPage, adminAccountPageCount]);
-
   const historySearchOptions = useMemo(() => editHistories.map(log => ({
     key: `history-${log.id}`,
     value: String(log.id),
     label: `${log.username} • ${log.action}`,
     meta: log.details
   })), [editHistories]);
-  const filteredHistoryLogs = useMemo(() => editHistories.filter(log => matchesSmartSearch(
-    searchQuery,
-    log.id,
-    log.timestamp,
-    log.username,
-    log.action,
-    log.tab,
-    log.details
-  )), [editHistories, searchQuery]);
-  const [historyPage, setHistoryPage] = useState(1);
-  const HISTORY_PAGE_SIZE = 15;
-  const historyPageCount = Math.max(1, Math.ceil(filteredHistoryLogs.length / HISTORY_PAGE_SIZE));
-  const pagedHistoryLogs = useMemo(
-    () => filteredHistoryLogs.slice(
-      (historyPage - 1) * HISTORY_PAGE_SIZE,
-      historyPage * HISTORY_PAGE_SIZE
-    ),
-    [filteredHistoryLogs, historyPage]
-  );
-
-  useEffect(() => {
-    setHistoryPage(1);
-  }, [searchQuery]);
-
-  useEffect(() => {
-    if (historyPage > historyPageCount) setHistoryPage(historyPageCount);
-  }, [historyPage, historyPageCount]);
-
   const [crudPage, setCrudPage] = useState(1);
-  const CRUD_PAGE_SIZE = 15;
+  const CRUD_PAGE_SIZE = 25;
   const crudPageCount = Math.max(1, Math.ceil(renderedData.length / CRUD_PAGE_SIZE));
   const pagedRenderedData = useMemo(
     () => renderedData.slice((crudPage - 1) * CRUD_PAGE_SIZE, crudPage * CRUD_PAGE_SIZE),
@@ -2971,18 +2781,6 @@ export default function AdminPanel({
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-2">
-          {onBackToWebsite && (
-            <button
-              type="button"
-              onClick={onBackToWebsite}
-              aria-label="Quay lại Website"
-              className="flex items-center gap-1.5 bg-blue-50 border border-blue-100 hover:bg-[#0054A6] hover:text-white active:scale-[0.98] text-[#0054A6] px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Quay lại Website</span>
-            </button>
-          )}
-
           <button
             onClick={() => setActiveTab('changePassword')}
             className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -2994,6 +2792,17 @@ export default function AdminPanel({
             <Key className="w-3.5 h-3.5" />
             <span>Đổi Mật Khẩu</span>
           </button>
+
+          {onBackToWebsite && (
+            <button
+              type="button"
+              onClick={onBackToWebsite}
+              className="flex items-center gap-1.5 rounded-xl bg-blue-50 px-3.5 py-2 text-xs font-bold text-[#0054A6] transition-all hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-300 active:scale-[0.98]"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span>Quay lại website</span>
+            </button>
+          )}
           
           <button
             onClick={handleLogout}
@@ -3037,6 +2846,14 @@ export default function AdminPanel({
                 <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-wider mb-2.5 px-2">Cơ sở dữ liệu & Bảo mật</h3>
                 <nav className="space-y-1">
                   <button
+                    type="button"
+                    onClick={() => { setActiveTab('analytics'); setIsEditing(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${activeTab === 'analytics' ? 'bg-[#0054A6] text-white shadow-md' : 'text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    <BarChart3 className={`w-4 h-4 ${activeTab === 'analytics' ? 'text-[#FFF200]' : 'text-cyan-600'}`} />
+                    <span>Thống kê truy cập</span>
+                  </button>
+                  <button
                     onClick={() => { setActiveTab('admins'); setIsEditing(false); }}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                       activeTab === 'admins' ? 'bg-[#0054A6] text-white shadow-md' : 'text-slate-600 hover:bg-slate-50'
@@ -3044,16 +2861,6 @@ export default function AdminPanel({
                   >
                     <Shield className={`w-4 h-4 ${activeTab === 'admins' ? 'text-[#FFF200]' : 'text-indigo-600'}`} />
                     <span>Quản lý Admin phụ</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setActiveTab('analytics'); setIsEditing(false); }}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      activeTab === 'analytics' ? 'bg-[#0054A6] text-white shadow-md' : 'text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    <BarChart3 className={`w-4 h-4 ${activeTab === 'analytics' ? 'text-[#FFF200]' : 'text-cyan-600'}`} />
-                    <span>Thống kê truy cập</span>
                   </button>
 
                   <button
@@ -3083,36 +2890,11 @@ export default function AdminPanel({
 
         {/* Admin Working Space */}
         <div className="flex-1" id="admin-main-stage">
-          {currentAdmin?.role === 'super' && activeTab !== 'analytics' && backupStatus?.available && (
-            <div className={`mb-6 rounded-xl border-l-4 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-              backupStatus.needsBackup
-                ? 'bg-amber-50 border-amber-500 text-amber-900'
-                : 'bg-emerald-50 border-emerald-500 text-emerald-900'
-            }`}>
-              <div className="text-xs">
-                <div className="font-black uppercase tracking-wide">
-                  {backupStatus.needsBackup
-                    ? '⚠ Dữ liệu mới hơn bản sao lưu toàn bộ gần nhất'
-                    : '✓ Dữ liệu đã có bản sao lưu toàn bộ an toàn'}
-                </div>
-                <div className="mt-1 opacity-80">
-                  Hệ thống vẫn giữ {backupStatus.retentionSlots || 5} phiên bản tự động cho từng mục.
-                  {backupStatus.lastFullBackupAt > 0 && (
-                    <> Bản toàn bộ gần nhất: {new Date(backupStatus.lastFullBackupAt).toLocaleString('vi-VN')}.</>
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleCreateCloudBackup}
-                disabled={isCreatingBackup}
-                className="shrink-0 rounded-xl bg-[#0054A6] px-4 py-2.5 text-xs font-black text-white shadow hover:bg-blue-800 disabled:opacity-50"
-              >
-                {isCreatingBackup ? 'Đang sao lưu...' : 'Sao lưu ngay'}
-              </button>
-            </div>
+          {activeTab === 'analytics' && currentAdmin?.role === 'super' && (
+            <React.Suspense fallback={<div className="p-6 text-sm text-slate-500">Đang tải thống kê truy cập...</div>}>
+              <AdminAnalyticsPanel />
+            </React.Suspense>
           )}
-
           
           {/* Change Password View */}
           {activeTab === 'changePassword' && (
@@ -3183,20 +2965,6 @@ export default function AdminPanel({
                 </button>
               </form>
             </div>
-          )}
-
-          {/* Privacy-safe visitor analytics (Super Admin only). */}
-          {activeTab === 'analytics' && currentAdmin?.role === 'super' && (
-            <React.Suspense fallback={(
-              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm font-bold text-[#0054A6] shadow-sm">
-                Đang tải thống kê truy cập...
-              </div>
-            )}>
-              <AdminAnalyticsPanel
-                onBackup={handleCreateCloudBackup}
-                isBackingUp={isCreatingBackup}
-              />
-            </React.Suspense>
           )}
 
           {/* Manage Admin Accounts View (Super Admin Only) */}
@@ -3351,7 +3119,14 @@ export default function AdminPanel({
                     options={adminAccountSearchOptions}
                     placeholder="Tìm tài khoản theo ID, tên, tên đăng nhập hoặc quyền..."
                     ariaLabel="Tìm kiếm tài khoản quản trị"
-                    resultCount={filteredAdminAccounts.length}
+                    resultCount={adminAccounts.filter(account => matchesSmartSearch(
+                      searchQuery,
+                      account.id,
+                      account.name,
+                      account.username,
+                      account.role,
+                      account.permissions
+                    )).length}
                     helperText="Bấm mũi tên để xem toàn bộ tài khoản."
                     theme="admin"
                     className="mb-5"
@@ -3370,7 +3145,16 @@ export default function AdminPanel({
                         </tr>
                       </thead>
                       <tbody className="divide-y text-slate-600">
-                        {pagedAdminAccounts.map(acc => (
+                        {adminAccounts
+                          .filter(acc => matchesSmartSearch(
+                            searchQuery,
+                            acc.id,
+                            acc.name,
+                            acc.username,
+                            acc.role === 'super' ? 'admin chính' : 'admin phụ',
+                            acc.permissions
+                          ))
+                          .map(acc => (
                             <tr key={acc.id} className="hover:bg-slate-50 transition-colors">
                               <td className="p-3 font-bold text-slate-800">{acc.name}</td>
                               <td className="p-3 font-mono text-slate-500">{acc.username}</td>
@@ -3435,35 +3219,6 @@ export default function AdminPanel({
                       </tbody>
                     </table>
                   </div>
-
-                  {adminAccountPageCount > 1 && (
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs">
-                      <span className="text-slate-500">
-                        Trang <strong className="text-[#0054A6]">{adminAccountPage}</strong> / {adminAccountPageCount}
-                        {' '}• {filteredAdminAccounts.length} tài khoản • tối đa {ADMIN_ACCOUNT_PAGE_SIZE} dòng mỗi trang
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setAdminAccountPage(page => Math.max(1, page - 1))}
-                          disabled={adminAccountPage === 1}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-2 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          <ChevronLeft className="h-4 w-4" />
-                          Trước
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAdminAccountPage(page => Math.min(adminAccountPageCount, page + 1))}
-                          disabled={adminAccountPage === adminAccountPageCount}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-2 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          Sau
-                          <ChevronRight className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -3508,7 +3263,15 @@ export default function AdminPanel({
                 options={historySearchOptions}
                 placeholder="Tìm lịch sử theo tài khoản, hành động, phân hệ hoặc nội dung..."
                 ariaLabel="Tìm kiếm lịch sử quản trị"
-                resultCount={filteredHistoryLogs.length}
+                resultCount={editHistories.filter(log => matchesSmartSearch(
+                  searchQuery,
+                  log.id,
+                  log.timestamp,
+                  log.username,
+                  log.action,
+                  log.tab,
+                  log.details
+                )).length}
                 helperText="Bấm mũi tên để xem toàn bộ lịch sử thao tác."
                 theme="admin"
                 className="mb-5"
@@ -3527,7 +3290,17 @@ export default function AdminPanel({
                   </thead>
                   <tbody className="divide-y text-slate-600 font-medium">
                     {(() => {
-                      const filteredLogs = pagedHistoryLogs;
+                      const filteredLogs = editHistories.filter(log => {
+                        return matchesSmartSearch(
+                          searchQuery,
+                          log.id,
+                          log.timestamp,
+                          log.username,
+                          log.action,
+                          log.tab,
+                          log.details
+                        );
+                      });
 
                       if (filteredLogs.length === 0) {
                         return (
@@ -3577,35 +3350,6 @@ export default function AdminPanel({
                   </tbody>
                 </table>
               </div>
-
-              {historyPageCount > 1 && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs">
-                  <span className="text-slate-500">
-                    Trang <strong className="text-[#0054A6]">{historyPage}</strong> / {historyPageCount}
-                    {' '}• {filteredHistoryLogs.length} bản ghi • tối đa {HISTORY_PAGE_SIZE} bản ghi mỗi trang
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setHistoryPage(page => Math.max(1, page - 1))}
-                      disabled={historyPage === 1}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-2 font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                      Trước
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setHistoryPage(page => Math.min(historyPageCount, page + 1))}
-                      disabled={historyPage === historyPageCount}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-2 font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Sau
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -3616,6 +3360,36 @@ export default function AdminPanel({
               <p>
                 <strong>Hệ thống quản trị thời gian thực:</strong> Bạn đang cập nhật dữ liệu với tài khoản <strong>{currentAdmin.name}</strong>. Mọi thay đổi sẽ lập tức đồng bộ hóa ra Trang chủ môn sinh và được ghi nhận đầy đủ vào lịch sử hệ thống.
               </p>
+            </div>
+          )}
+
+          {currentAdmin?.role === 'super' && backupStatus?.available && (
+            <div className={`mb-6 rounded-xl border-l-4 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              backupStatus.needsBackup
+                ? 'bg-amber-50 border-amber-500 text-amber-900'
+                : 'bg-emerald-50 border-emerald-500 text-emerald-900'
+            }`}>
+              <div className="text-xs">
+                <div className="font-black uppercase tracking-wide">
+                  {backupStatus.needsBackup
+                    ? '⚠ Dữ liệu mới hơn bản sao lưu toàn bộ gần nhất'
+                    : '✓ Dữ liệu đã có bản sao lưu toàn bộ an toàn'}
+                </div>
+                <div className="mt-1 opacity-80">
+                  Hệ thống vẫn giữ {backupStatus.retentionSlots || 5} phiên bản tự động cho từng mục.
+                  {backupStatus.lastFullBackupAt > 0 && (
+                    <> Bản toàn bộ gần nhất: {new Date(backupStatus.lastFullBackupAt).toLocaleString('vi-VN')}.</>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCreateCloudBackup}
+                disabled={isCreatingBackup}
+                className="shrink-0 rounded-xl bg-[#0054A6] px-4 py-2.5 text-xs font-black text-white shadow hover:bg-blue-800 disabled:opacity-50"
+              >
+                {isCreatingBackup ? 'Đang sao lưu...' : 'Sao lưu Cloud ngay'}
+              </button>
             </div>
           )}
 
@@ -5517,6 +5291,17 @@ export default function AdminPanel({
                           />
                         </div>
                         <div>
+                          <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Khóa tập</label>
+                          <select
+                            value={clubForm.trainingCourse || 'fundamentals'}
+                            onChange={e => setClubForm({ ...clubForm, trainingCourse: e.target.value as 'fundamentals' | 'self-defense-competition' })}
+                            className="w-full text-sm border p-2 rounded-lg bg-white"
+                          >
+                            <option value="fundamentals">Kỹ thuật căn bản</option>
+                            <option value="self-defense-competition">Tự vệ – thi đấu đối kháng</option>
+                          </select>
+                          <p className="mt-1 text-[10px] text-slate-500">Người xem chọn khóa nào sẽ chỉ thấy các CLB của khóa đó.</p>
+                        </div>                        <div>
                           <ImageInput 
                             label="Ảnh đại diện câu lạc bộ"
                             value={clubForm.image || ''}
@@ -5720,22 +5505,15 @@ export default function AdminPanel({
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Loại bài đăng</label>
-                          <select
-  value={highlightForm.contentType || 'thi đấu'}
-  onChange={e => setHighlightForm({
-    ...highlightForm,
-    contentType: e.target.value as Highlight['contentType']
-  })}
-  className="w-full text-sm border p-2 rounded-lg"
-  required
->
-  <option value="thi đấu">🏆 Highlight trận đấu</option>
-  <option value="tập luyện">🥊 Tập luyện hằng ngày</option>
-  <option value="thăng cấp đai">🥋 Thi thăng cấp đai</option>
-  <option value="sự kiện">📢 Sự kiện Vovinam</option>
-  <option value="giải trí">🎭 Giải trí</option>
-</select>
+                          <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Loại truyền thông chính</label>
+                          <select 
+                            value={highlightForm.mediaType || 'video'}
+                            onChange={e => setHighlightForm({ ...highlightForm, mediaType: e.target.value as any })}
+                            className="w-full text-sm border p-2 rounded-lg" required
+                          >
+                            <option value="video">🎥 Video chính</option>
+                            <option value="ảnh">🖼️ Bộ sưu tập hình ảnh</option>
+                          </select>
                         </div>
 
                       </div>
@@ -5781,32 +5559,14 @@ export default function AdminPanel({
                       <h4 className="text-xs font-black text-slate-700 uppercase tracking-wide mb-1 flex items-center gap-1.5">
                         <span>Quản lý các nguồn ảnh / video chi tiết ({highlightForm.mediaUrls?.length || 0})</span>
                       </h4>
-                      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                        <div className="rounded-lg border border-blue-200 bg-blue-50 p-2 text-center">
-                          <strong className="block text-sm text-[#0054A6]">{MAX_HIGHLIGHT_IMAGES} ảnh chi tiết</strong>
-                          <span className="text-[10px] text-slate-600">tối đa mỗi bài</span>
-                        </div>
-                        <div className="rounded-lg border border-violet-200 bg-violet-50 p-2 text-center">
-                          <strong className="block text-sm text-violet-700">{MAX_HIGHLIGHT_VIDEOS} clip</strong>
-                          <span className="text-[10px] text-slate-600">tối đa mỗi bài</span>
-                        </div>
-                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-center">
-                          <strong className="block text-sm text-amber-700">≤ {MAX_HIGHLIGHT_VIDEO_SECONDS} giây</strong>
-                          <span className="text-[10px] text-slate-600">mỗi clip</span>
-                        </div>
-                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-center">
-                          <strong className="block text-sm text-emerald-700">≤ {MAX_HIGHLIGHT_VIDEO_MB} MB</strong>
-                          <span className="text-[10px] text-slate-600">clip chọn từ máy</span>
-                        </div>
-                      </div>
-                      <p className="mb-3 text-[10px] leading-relaxed text-slate-600">
-                        Thumbnail lưu riêng. Ảnh từ máy được tự nén dưới 650 KB/ảnh. Clip có thể chọn từ máy (MP4/WebM, tối đa {MAX_HIGHLIGHT_VIDEO_SECONDS} giây và {MAX_HIGHLIGHT_VIDEO_MB} MB)
-                        hoặc dán liên kết YouTube/TikTok/Vimeo/Facebook/Instagram/Threads/X hoặc MP4/WebM. Link video trực tiếp nên dưới {RECOMMENDED_DIRECT_VIDEO_MB} MB. Video chỉ tải metadata khi người xem mở chi tiết, không tự phát.
+                      <p className="text-[10px] text-slate-500 mb-3">
+                        Ảnh từ máy sẽ được tự nén và lưu từng ảnh riêng trong Firebase. Tối đa 50 ảnh/Highlight,
+                        mỗi ảnh gốc tối đa 15 MB. Video vui lòng dùng đường dẫn URL/YouTube.
                       </p>
 
                       <div className="flex flex-wrap items-center gap-2 mb-4">
                         <label className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold text-white transition-all ${
-                          isUploadingHighlightMedia || isUploadingHighlightVideo
+                          isUploadingHighlightMedia
                             ? 'bg-slate-400 cursor-not-allowed'
                             : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
                         }`}>
@@ -5814,7 +5574,7 @@ export default function AdminPanel({
                             type="file"
                             accept="image/*"
                             multiple
-                            disabled={isUploadingHighlightMedia || isUploadingHighlightVideo}
+                            disabled={isUploadingHighlightMedia}
                             className="hidden"
                             onChange={event => {
                               const files = Array.from(event.currentTarget.files || []) as File[];
@@ -5825,23 +5585,8 @@ export default function AdminPanel({
                           <Plus className="w-3.5 h-3.5" />
                           Chọn nhiều ảnh từ máy
                         </label>
-                        <label className={'inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold text-white transition-all ' + (isUploadingHighlightMedia || isUploadingHighlightVideo ? 'bg-slate-400 cursor-not-allowed' : 'bg-violet-600 hover:bg-violet-700 cursor-pointer')}>
-                          <input
-                            type="file"
-                            accept="video/mp4,video/webm"
-                            disabled={isUploadingHighlightMedia || isUploadingHighlightVideo}
-                            className="hidden"
-                            onChange={event => {
-                              const file = event.currentTarget.files?.[0];
-                              event.currentTarget.value = '';
-                              if (file) void handleHighlightVideoUpload(file);
-                            }}
-                          />
-                          <Film className="w-3.5 h-3.5" />
-                          {isUploadingHighlightVideo ? 'Đang kiểm tra & tải clip…' : 'Chọn clip từ máy'}
-                        </label>
                         <span className="text-[10px] font-semibold text-slate-500">
-                          Ảnh: JPEG/PNG/WebP/GIF • Clip: MP4/WebM, ≤ {MAX_HIGHLIGHT_VIDEO_SECONDS} giây, ≤ {MAX_HIGHLIGHT_VIDEO_MB} MB
+                          JPEG, PNG, WebP hoặc GIF • giữ độ phân giải cao, tự tối ưu dưới 650 KB/ảnh
                         </span>
                       </div>
 
@@ -5868,10 +5613,7 @@ export default function AdminPanel({
                       <div className="space-y-3">
                         {highlightForm.mediaUrls?.map((url, idx) => {
                           const isBase64 = url.startsWith('data:');
-                          const isVideo = getHighlightMediaKind(url) === 'video';
-                          const videoEmbedUrl = getHighlightVideoEmbedUrl(url);
-                          const isDirectVideo = isDirectVideoUrl(url);
-                          const videoProviderLabel = getHighlightVideoProviderLabel(url);
+                          const isVideo = url.startsWith('data:video') || url.endsWith('.mp4') || url.endsWith('.webm') || url.endsWith('.ogg');
                           return (
                             <div key={idx} className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-2">
                               <div className="flex items-center justify-between">
@@ -5894,7 +5636,7 @@ export default function AdminPanel({
                                 <input 
                                   type="text"
                                   value={isBase64 ? '📁 [Tập tin đã chọn từ máy]' : url}
-                                  placeholder={'D\u00e1n URL \u1ea3nh; YouTube, TikTok, Vimeo, Dailymotion, Facebook/Instagram, Threads/X ho\u1eb7c MP4/WebM...'}
+                                  placeholder="Dán đường dẫn URL tại đây hoặc chọn Tải từ máy..."
                                   disabled={isBase64}
                                   onChange={e => {
                                     const copy = [...(highlightForm.mediaUrls || [])];
@@ -5908,7 +5650,7 @@ export default function AdminPanel({
                                     <input 
                                       type="file"
                                       accept="image/*"
-                                      disabled={isUploadingHighlightMedia || isUploadingHighlightVideo}
+                                      disabled={isUploadingHighlightMedia}
                                       className="hidden"
                                       onChange={e => {
                                         const file = e.target.files?.[0];
@@ -5917,20 +5659,6 @@ export default function AdminPanel({
                                       }}
                                     />
                                     <span>Tải ảnh từ máy</span>
-                                  </label>
-                                  <label className="bg-violet-50 text-violet-700 hover:bg-violet-100 text-xs font-bold px-3 py-2 rounded-lg cursor-pointer flex items-center gap-1 transition-all">
-                                    <input
-                                      type="file"
-                                      accept="video/mp4,video/webm"
-                                      disabled={isUploadingHighlightMedia || isUploadingHighlightVideo}
-                                      className="hidden"
-                                      onChange={event => {
-                                        const file = event.currentTarget.files?.[0];
-                                        event.currentTarget.value = '';
-                                        if (file) void handleHighlightVideoUpload(file, idx);
-                                      }}
-                                    />
-                                    <span>Tải clip từ máy</span>
                                   </label>
                                   {isBase64 && (
                                     <button
@@ -5970,26 +5698,7 @@ export default function AdminPanel({
                                   {isVideo ? (
                                     <div className="text-[10px] text-purple-600 font-bold flex items-center gap-1.5">
                                       <span>🎥 Xem trước video:</span>
-                                      {videoEmbedUrl ? (
-                                        <iframe
-                                          src={videoEmbedUrl}
-                                          title={`Xem trước clip ${idx + 1}`}
-                                          className="h-16 w-28 rounded border bg-black"
-                                          loading="lazy"
-                                          allow="encrypted-media; picture-in-picture"
-                                        />
-                                      ) : isDirectVideo ? (
-                                        <video src={url} className="w-20 h-12 object-cover rounded border bg-black" controls preload="metadata" />
-                                      ) : (
-                                        <a
-                                          href={url}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex min-h-12 w-28 items-center justify-center rounded border border-violet-200 bg-violet-50 px-2 text-center text-[10px] font-black text-violet-700 hover:bg-violet-100"
-                                        >
-                                          {'M\u1edf tr\u00ean ' + videoProviderLabel}
-                                        </a>
-                                      )}
+                                      <video src={url} className="w-20 h-12 object-cover rounded border bg-black" controls />
                                     </div>
                                   ) : (
                                     <div className="text-[10px] text-emerald-600 font-bold flex items-center gap-1.5">

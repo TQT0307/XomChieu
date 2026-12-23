@@ -12,11 +12,6 @@ import { createClient as createRedisRawClient } from "redis";
 import { initializeApp, getApps, cert } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import {
-  MAX_HIGHLIGHT_VIDEO_BYTES,
-  MAX_HIGHLIGHT_VIDEO_SECONDS,
-  validateHighlightMediaUrls
-} from "../shared/highlightMedia.js";
-import {
   canAccessAdminPermission,
   hashPassword,
   isAllowedRequestOrigin,
@@ -317,17 +312,9 @@ const hasFirebase = !!(
 );
 
 const hasPersistentStorage = hasFirebase || hasVercelKv || hasRedis || !!MONGODB_URI;
-const configuredFirebaseStorageBucket = isValidEnvVar(process.env.FIREBASE_STORAGE_BUCKET)
-  ? process.env.FIREBASE_STORAGE_BUCKET!.trim().replace(/^["']|["']$/g, "")
+const firebaseStorageBucketName = isValidEnvVar(process.env.FIREBASE_STORAGE_BUCKET)
+  ? process.env.FIREBASE_STORAGE_BUCKET!.trim()
   : "";
-const firebaseProjectIdForStorage = isValidEnvVar(process.env.FIREBASE_PROJECT_ID)
-  ? process.env.FIREBASE_PROJECT_ID!.trim().replace(/^["']|["']$/g, "")
-  : "";
-// Firebase projects created with the current Storage backend use this default
-// bucket name. An explicit FIREBASE_STORAGE_BUCKET always takes precedence for
-// legacy appspot.com or custom buckets.
-const firebaseStorageBucketName = configuredFirebaseStorageBucket ||
-  (firebaseProjectIdForStorage ? `${firebaseProjectIdForStorage}.firebasestorage.app` : "");
 
 function getAdminSessionSecret() {
   return (
@@ -661,10 +648,9 @@ async function readAdminAccounts(force = false) {
       const value = await client.get("vovinam_admin_accounts");
       if (value) accounts = JSON.parse(value);
     });
-    const loadedAccounts = accounts as any[] | null;
-    if (loadedAccounts?.length) {
+    if (accounts && Array.isArray(accounts) && accounts.length > 0) {
       adminAccountsCache = {
-        accounts: loadedAccounts,
+        accounts,
         exists: true,
         expiresAt: Date.now() + 15_000
       };
@@ -834,46 +820,6 @@ function detectImageContentType(buffer: Buffer): string | null {
     return "image/gif";
   }
   return null;
-}
-
-function detectVideoContentType(buffer: Buffer): "video/mp4" | "video/webm" | null {
-  if (buffer.length >= 12 && buffer.subarray(4, 8).toString("ascii") === "ftyp") {
-    return "video/mp4";
-  }
-  if (
-    buffer.length >= 4 &&
-    buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3
-  ) {
-    return "video/webm";
-  }
-  return null;
-}
-
-async function storeVideoInFirebaseStorage(
-  id: string,
-  videoBuffer: Buffer,
-  contentType: "video/mp4" | "video/webm"
-) {
-  if (!firebaseStorageBucketName) return null;
-  const { getStorage } = await import("firebase-admin/storage");
-  const bucket = getStorage().bucket(firebaseStorageBucketName);
-  const extension = contentType === "video/webm" ? "webm" : "mp4";
-  const objectPath = 'vovinam-media/videos/' + id + '.' + extension;
-  const downloadToken = randomUUID();
-  await withTimeout(
-    bucket.file(objectPath).save(videoBuffer, {
-      resumable: false,
-      metadata: {
-        contentType,
-        contentDisposition: "inline",
-        cacheControl: "public,max-age=31536000,immutable",
-        metadata: { firebaseStorageDownloadTokens: downloadToken }
-      }
-    }),
-    20000,
-    "Firebase Storage video upload timed out"
-  );
-  return 'https://firebasestorage.googleapis.com/v0/b/' + encodeURIComponent(bucket.name) + '/o/' + encodeURIComponent(objectPath) + '?alt=media&token=' + downloadToken;
 }
 
 async function storeImageInFirebaseStorage(
@@ -1582,10 +1528,9 @@ async function readFirebaseCurrentForBackup(dbInstance: any) {
     }
   });
 
-  const resolvedAchievementIds = achievementIds as string[] | null;
-  if (resolvedAchievementIds) {
-    current.achievements = resolvedAchievementIds
-      .map((itemId: string) => achievementItems.get(itemId))
+  if (achievementIds) {
+    current.achievements = achievementIds
+      .map(itemId => achievementItems.get(itemId))
       .filter(Boolean);
   }
   if (splitBanners.length > 0) {
@@ -2067,9 +2012,8 @@ function rebuildPitrCandidates(restDocuments: any[], minutesAgo: number): Recove
     }
   });
 
-  const resolvedAchievementIds = achievementIds as string[] | null;
-  if (resolvedAchievementIds) {
-    current.achievements = resolvedAchievementIds.map((id: string) => achievementItems.get(id)).filter(Boolean);
+  if (achievementIds) {
+    current.achievements = achievementIds.map(id => achievementItems.get(id)).filter(Boolean);
   }
   if (banners.length > 0) {
     current.webConfig = current.webConfig || {};
@@ -2147,10 +2091,9 @@ async function readFirebaseRecoveryCandidates(): Promise<RecoveryCandidate[]> {
     }
   });
 
-  const resolvedAchievementIds = achievementIds as string[] | null;
-  if (resolvedAchievementIds) {
-    current.achievements = resolvedAchievementIds
-      .map((itemId: string) => achievementItems.get(itemId))
+  if (achievementIds) {
+    current.achievements = achievementIds
+      .map(itemId => achievementItems.get(itemId))
       .filter(Boolean);
   }
   if (splitBanners.length > 0) {
@@ -2163,7 +2106,7 @@ async function readFirebaseRecoveryCandidates(): Promise<RecoveryCandidate[]> {
   const candidates: RecoveryCandidate[] = [];
   if (hasCurrent) candidates.push({ source: "firebase-current", data: current });
   if (legacy) candidates.push({ source: "firebase-legacy", data: legacy });
-  const referencedAchievementIds = new Set<string>(resolvedAchievementIds ?? []);
+  const referencedAchievementIds = new Set(achievementIds || []);
   const orphanedAchievements = Array.from(achievementItems.entries())
     .filter(([itemId]) => !referencedAchievementIds.has(itemId))
     .map(([, item]) => item);
@@ -2481,6 +2424,10 @@ app.post(
   }
   }
 );
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, service: "vovinam-api", timestamp: Date.now() });
+});
 
 function analyticsDayKey(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -2845,10 +2792,6 @@ app.get("/api/analytics/summary", requireAdminSession, requireSuperAdmin, async 
     console.error("[visitor-analytics] Summary failed:", error?.message || error);
     res.status(500).json({ error: "Không thể tải thống kê truy cập lúc này." });
   }
-});
-
-app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, service: "vovinam-api", timestamp: Date.now() });
 });
 
 app.get("/api/db-status", requireAdminSession, requireSuperAdmin, async (req, res) => {
@@ -3265,64 +3208,6 @@ app.post(
   }
 );
 
-app.post("/api/media/video", requireSameOrigin, requireAdminSession, async (req, res) => {
-  try {
-    if (!firebaseStorageBucketName) {
-      return res.status(503).json({
-        error: "Chưa cấu hình FIREBASE_STORAGE_BUCKET và không tìm thấy FIREBASE_PROJECT_ID để suy ra bucket. Clip không được lưu vào Firestore để tránh phình dữ liệu."
-      });
-    }
-
-    const dataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl.trim() : "";
-    const match = /^data:(video\/(?:mp4|webm));base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(dataUrl);
-    if (!match) {
-      return res.status(400).json({ error: "Chỉ chấp nhận clip MP4 hoặc WebM hợp lệ." });
-    }
-
-    const durationSeconds = Number(req.body?.durationSeconds);
-    if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > MAX_HIGHLIGHT_VIDEO_SECONDS + 0.25) {
-      return res.status(400).json({
-        error: 'Clip phải có thời lượng từ 0 đến ' + MAX_HIGHLIGHT_VIDEO_SECONDS + ' giây.'
-      });
-    }
-
-    const encoded = match[2].replace(/\s/g, "");
-    const videoBuffer = Buffer.from(encoded, "base64");
-    if (videoBuffer.length === 0 || videoBuffer.length > MAX_HIGHLIGHT_VIDEO_BYTES) {
-      return res.status(413).json({
-        error: 'Clip tải từ máy phải nhỏ hơn ' + Math.round(MAX_HIGHLIGHT_VIDEO_BYTES / 1024 / 1024) + ' MB.'
-      });
-    }
-
-    const detectedContentType = detectVideoContentType(videoBuffer);
-    const declaredContentType = match[1].toLowerCase();
-    if (!detectedContentType || detectedContentType !== declaredContentType) {
-      return res.status(400).json({ error: "Chữ ký file clip không khớp với định dạng đã khai báo." });
-    }
-
-    const id = String(Date.now()) + '_' + randomUUID();
-    const storageUrl = await storeVideoInFirebaseStorage(id, videoBuffer, detectedContentType);
-    if (!storageUrl) {
-      return res.status(503).json({ error: "Firebase Storage chưa sẵn sàng để lưu clip." });
-    }
-
-    return res.status(201).json({
-      success: true,
-      id,
-      url: storageUrl,
-      byteSize: videoBuffer.length,
-      durationSeconds,
-      storageBackend: "firebase-storage"
-    });
-  } catch (err: any) {
-    console.error("[media/video POST]", err);
-    return res.status(503).json({
-      error: "Không thể lưu clip vào Firebase Storage. Bài đang soạn chưa bị thay đổi.",
-      message: err?.message || String(err)
-    });
-  }
-});
-
 app.post("/api/media/image", requireSameOrigin, requireAdminSession, async (req, res) => {
   try {
     const dataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl.trim() : "";
@@ -3539,7 +3424,7 @@ async function consumeRegistrationRateLimit(address: string) {
 }
 
 function isValidRegistrationGmail(value: string) {
-  return /^(?!.*\.\.)[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9])?@gmail\.com$/i.test(value.trim());
+  return /^[a-z0-9](?:[a-z0-9.]{4,28}[a-z0-9])?@gmail\.com$/i.test(value.trim());
 }
 function escapeEmailHtml(value: unknown) {
   return String(value || "").replace(/[&<>"']/g, character => ({
@@ -3638,7 +3523,6 @@ function renderTrainingConfirmationEmail(registration: any, replyMessage: string
             <p style="margin:0"><b>Địa chỉ:</b> ${escapeEmailHtml(registration.address)}</p>
           </div>
           ${replyBlock}
-          <p class="email-muted" style="margin:20px 0 0;text-align:center;color:#64748b;font-size:12px">Bạn nhận email này vì đã gửi form đăng ký tập luyện tại Vovinam Xóm Chiếu.</p>
           <p class="email-muted" style="margin:20px 0 0;text-align:center;color:#64748b;font-size:12px">Hẹn gặp bạn tại câu lạc bộ!</p>
         </td></tr>
       </table>
@@ -3648,38 +3532,38 @@ function renderTrainingConfirmationEmail(registration: any, replyMessage: string
 </html>`;
 }
 
-async function sendTransactionalEmail(to: string, subject: string, html: string) {
+export async function sendTransactionalEmail(to: string, subject: string, html: string, replyTo?: string) {
   const plainText = emailHtmlToPlainText(html);
   const gmailUser = String(process.env.GMAIL_USER || "").trim().toLowerCase();
   const gmailAppPassword = String(process.env.GMAIL_APP_PASSWORD || "").replace(/\s+/g, "");
   const recipient = String(to || "").trim().toLowerCase();
   const senderName = "Vovinam Xóm Chiếu";
+  const requestedReplyTo = String(replyTo || "").trim().toLowerCase();
+  const replyToAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requestedReplyTo) ? requestedReplyTo : gmailUser;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
     throw new Error("Địa chỉ email người nhận không hợp lệ.");
   }
   if (gmailUser && gmailAppPassword) {
     const transporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
+      service: "gmail",
       auth: { user: gmailUser, pass: gmailAppPassword },
       pool: true,
       maxConnections: 1,
       maxMessages: 20,
       connectionTimeout: 10000,
       greetingTimeout: 10000,
-      socketTimeout: 15000,
-      tls: { minVersion: "TLSv1.2", servername: "smtp.gmail.com" }
+      socketTimeout: 15000
     });
     try {
       const info: any = await withTimeout(
         transporter.sendMail({
           from: { name: senderName, address: gmailUser },
-          to: recipient,
+          sender: { name: senderName, address: gmailUser },
+          to: [{ address: recipient }],
           subject,
           html,
           text: plainText,
-          replyTo: { name: senderName, address: gmailUser },
+          replyTo: { name: senderName, address: replyToAddress },
           envelope: { from: gmailUser, to: [recipient] },
           priority: "normal",
           headers: { "X-Entity-Ref-ID": randomUUID() },
@@ -3708,7 +3592,7 @@ async function sendTransactionalEmail(to: string, subject: string, html: string)
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromAddress) || /@https?:\/\//i.test(from)) {
     throw new Error("REGISTRATION_EMAIL_FROM phải là email thuộc miền đã xác minh, ví dụ: Vovinam Xóm Chiếu <dangky@vovinamxomchieu.vn>.");
   }
-  if (/@resend\.dev$/i.test(fromAddress)) {
+  if (fromAddress === "onboarding@resend.dev" && recipient !== gmailUser) {
     throw new Error("Resend đang ở chế độ thử nghiệm. Hãy xác minh tên miền gửi hoặc cấu hình Gmail SMTP để gửi đến mọi người đăng ký.");
   }
   const response = await fetch("https://api.resend.com/emails", {
@@ -3720,7 +3604,7 @@ async function sendTransactionalEmail(to: string, subject: string, html: string)
       subject,
       html,
       text: plainText,
-      reply_to: gmailUser || undefined,
+      reply_to: replyToAddress || undefined,
       headers: { "X-Entity-Ref-ID": randomUUID() }
     })
   });
@@ -3756,21 +3640,14 @@ app.post("/api/training-registrations", requireSameOrigin, async (req, res) => {
     const registration = { id, fullName, email, clubId, clubName: String(club.name || ""), trainingDays: String(club.trainingDays || ""), trainingHours: String(club.trainingHours || ""), address: String(club.address || ""), message, status: "pending", createdAt: new Date().toISOString() };
     await firestoreDb.collection(TRAINING_REGISTRATIONS_COLLECTION).doc(id).set(registration);
     const confirmUrl = `${getPublicBaseUrl(req)}/api/training-registrations/${encodeURIComponent(id)}/confirm?token=${encodeURIComponent(signRegistrationConfirmation(id))}`;
-    let emailDelivered = true;
     try {
-      await sendTransactionalEmail(TRAINING_REGISTRATION_RECIPIENT, `Đăng ký tập luyện mới - ${fullName}`, `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#1e293b"><div style="background:#0054A6;color:white;padding:22px;border-radius:18px 18px 0 0"><h2 style="margin:0;color:#FFF200">ĐĂNG KÝ TẬP LUYỆN MỚI</h2></div><div style="padding:24px;border:1px solid #dbeafe;border-top:0;border-radius:0 0 18px 18px"><p><b>Họ tên:</b> ${escapeEmailHtml(fullName)}</p><p><b>Email:</b> ${escapeEmailHtml(email)}</p><p><b>CLB:</b> ${escapeEmailHtml(club.name)}</p><p><b>Lịch tập:</b> ${escapeEmailHtml(club.trainingDays)} - ${escapeEmailHtml(club.trainingHours)}</p><p><b>Địa chỉ:</b> ${escapeEmailHtml(club.address)}</p>${message ? `<p><b>Nội dung:</b><br>${escapeEmailHtml(message).replace(/\n/g,"<br>")}</p>` : ""}<p style="margin-top:28px"><a href="${confirmUrl}" style="display:inline-block;background:#059669;color:white;text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:bold">✓ Xác nhận đăng ký</a></p><p style="font-size:12px;color:#64748b">Nút xác nhận chỉ có hiệu lực cho đăng ký này và không thể xác nhận lặp lại.</p></div></div>`);
+      await sendTransactionalEmail(TRAINING_REGISTRATION_RECIPIENT, `🔔 [ĐĂNG KÝ MỚI] ${fullName} – ${club.name}`, `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#1e293b"><div style="background:#0054A6;color:white;padding:22px;border-radius:18px 18px 0 0"><h2 style="margin:0;color:#FFF200">ĐĂNG KÝ TẬP LUYỆN MỚI</h2></div><div style="padding:24px;border:1px solid #dbeafe;border-top:0;border-radius:0 0 18px 18px"><p><b>Họ tên:</b> ${escapeEmailHtml(fullName)}</p><p><b>Email:</b> ${escapeEmailHtml(email)}</p><p><b>CLB:</b> ${escapeEmailHtml(club.name)}</p><p><b>Lịch tập:</b> ${escapeEmailHtml(club.trainingDays)} - ${escapeEmailHtml(club.trainingHours)}</p><p><b>Địa chỉ:</b> ${escapeEmailHtml(club.address)}</p>${message ? `<p><b>Nội dung:</b><br>${escapeEmailHtml(message).replace(/\n/g,"<br>")}</p>` : ""}<p style="margin-top:28px"><a href="${confirmUrl}" style="display:inline-block;background:#059669;color:white;text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:bold">✓ Xác nhận đăng ký</a></p><p style="font-size:12px;color:#64748b">Nút xác nhận chỉ có hiệu lực cho đăng ký này và không thể xác nhận lặp lại.</p></div></div>`, email);
     } catch (emailError: any) {
-      emailDelivered = false;
-      const notificationError = String(emailError?.message || emailError);
-      console.error("[Training registration email]", notificationError);
-      await firestoreDb.collection(TRAINING_REGISTRATIONS_COLLECTION).doc(id).set({ notificationError }, { merge: true });
+      console.error("[Training registration email]", emailError);
+      await firestoreDb.collection(TRAINING_REGISTRATIONS_COLLECTION).doc(id).set({ notificationError: String(emailError?.message || emailError) }, { merge: true });
+      return res.status(201).json({ ok: true, id, emailSent: false });
     }
-    res.status(emailDelivered ? 201 : 202).json({
-      ok: true,
-      id,
-      emailDelivered,
-      warning: emailDelivered ? undefined : "Đăng ký đã được lưu; email thông báo Ban quản trị đang chờ gửi lại."
-    });
+    res.status(201).json({ ok: true, id, emailSent: true });
   } catch (error) {
     console.error("[Training registration]", error);
     res.status(500).json({ error: "Không thể tiếp nhận đăng ký lúc này." });
@@ -3853,6 +3730,7 @@ app.post("/api/training-registrations/:id/confirm", async (req, res) => {
       await ref.set({ notificationSent: true, notificationError: "", notificationMessageId: String(delivery?.messageId || delivery?.id || ""), notificationSentAt: new Date().toISOString() }, { merge: true });
       return renderRegistrationConfirmationPage(res, "Đã xác nhận", `${renderConfirmedRegistrationDetails({ ...registration, replyMessage })}<p style="margin-top:18px;text-align:center;color:#047857;font-weight:700">Email xác nhận đã được gửi thành công.</p>`);
     } catch (emailError: any) {
+      console.error("[Training registration email]", emailError);
       await ref.set({ notificationSent: false, notificationError: String(emailError?.message || emailError) }, { merge: true });
       return renderRegistrationConfirmationPage(res, "Đã duyệt nhưng gửi email lỗi", "<p>Vui lòng kiểm tra cấu hình Gmail SMTP rồi thử lại.</p>", false);
     }
@@ -4065,14 +3943,6 @@ app.post(
     if (data === undefined || data === null) {
       return res.status(400).json({ error: "Missing data; existing cloud data was not changed" });
     }
-    if (key === "highlights" && Array.isArray(data)) {
-      for (const highlight of data) {
-        const mediaError = validateHighlightMediaUrls(highlight?.mediaUrls || []);
-        if (mediaError) {
-          return res.status(400).json({ error: mediaError, highlightId: highlight?.id || null });
-        }
-      }
-    }
     
     const db = await getDbData();
     const previousDb = { ...db };
@@ -4254,14 +4124,6 @@ app.post(
   async (req, res) => {
   try {
     const { categories, articles, members, coaches, achievements, tournaments, clubs, highlights, webConfig } = req.body;
-    if (Array.isArray(highlights)) {
-      for (const highlight of highlights) {
-        const mediaError = validateHighlightMediaUrls(highlight?.mediaUrls || []);
-        if (mediaError) {
-          return res.status(400).json({ error: mediaError, highlightId: highlight?.id || null });
-        }
-      }
-    }
     const existing = await getDbData();
     const incomingByKey: Record<string, any> = {
       categories, articles, members, coaches, achievements, tournaments, clubs, highlights

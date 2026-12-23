@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { 
   Shield, Eye, FileArchive, Swords, Info, Newspaper, 
-  Play, Award, User, CheckCircle, MapPin, Mail, Globe2, ChevronDown, Menu, X
+  Play, Award, User, CheckCircle, MapPin, Mail, Menu, X
 } from 'lucide-react';
 import { WebConfig } from '../types';
 import { getSectionIdFromHash } from '../utils/detailRoutes';
 import {
   advanceAdminShortcut,
+  ADMIN_SHORTCUT_MAX_GAP_MS,
   type AdminShortcutState
 } from '../utils/adminShortcut';
 import { ADMIN_HASH } from '../utils/adminRoute';
+import LanguagePicker, { type PublicLanguage } from './LanguagePicker';
 
 const PUBLIC_SECTION_IDS = [
   'section-about',
@@ -23,29 +25,6 @@ const PUBLIC_SECTION_IDS = [
   'section-contact'
 ] as const;
 
-type PublicLanguage = 'vi' | 'en';
-
-const LanguageFlag = ({ language }: { language: PublicLanguage }) => {
-  if (language === 'vi') {
-    return (
-      <svg viewBox="0 0 30 20" className="h-3.5 w-5 rounded-[2px] shadow-sm flex-shrink-0" aria-hidden="true">
-        <rect width="30" height="20" fill="#da251d" />
-        <path d="M15 3.2l1.72 5.3h5.57l-4.51 3.28 1.72 5.3L15 14.8l-4.51 2.28 1.72-5.3-4.51-3.28h5.57L15 3.2z" fill="#ffec00" />
-      </svg>
-    );
-  }
-
-  return (
-    <svg viewBox="0 0 30 20" className="h-3.5 w-5 rounded-[2px] shadow-sm flex-shrink-0" aria-hidden="true">
-      <rect width="30" height="20" fill="#012169" />
-      <path d="M0 0L30 20M30 0L0 20" stroke="#fff" strokeWidth="4" />
-      <path d="M0 0L30 20M30 0L0 20" stroke="#c8102e" strokeWidth="2" />
-      <path d="M15 0v20M0 10h30" stroke="#fff" strokeWidth="6" />
-      <path d="M15 0v20M0 10h30" stroke="#c8102e" strokeWidth="3" />
-    </svg>
-  );
-};
-
 const readPublicLanguage = (): PublicLanguage => {
   try {
     const translateCookie = decodeURIComponent(
@@ -55,7 +34,11 @@ const readPublicLanguage = (): PublicLanguage => {
   } catch {
     // Ignore a malformed browser cookie and use the saved preference instead.
   }
-  return localStorage.getItem('vovinam_language') === 'en' ? 'en' : 'vi';
+  try {
+    return localStorage.getItem('vovinam_language') === 'en' ? 'en' : 'vi';
+  } catch {
+    return 'vi';
+  }
 };
 
 const writeGoogleTranslateCookie = (language: PublicLanguage) => {
@@ -72,6 +55,11 @@ const writeGoogleTranslateCookie = (language: PublicLanguage) => {
   document.cookie = `googtrans=; expires=${expires}; domain=${hostname}; path=/; SameSite=Lax`;
 };
 
+/**
+ * Google Translate rewrites text nodes outside React. Guard the two DOM
+ * operations that otherwise throw NotFoundError when React updates a translated
+ * carousel or API-backed section. Installed only for an English session.
+ */
 const installGoogleTranslateReactSafety = () => {
   const nodePrototype = Node.prototype as any;
   if (nodePrototype.__vovinamTranslateSafetyInstalled) return;
@@ -91,7 +79,6 @@ const installGoogleTranslateReactSafety = () => {
   };
   nodePrototype.__vovinamTranslateSafetyInstalled = true;
 };
-
 interface HeaderProps {
   isAdmin: boolean;
   setIsAdmin: (isAdmin: boolean) => void;
@@ -113,14 +100,16 @@ export default function Header({
 }: HeaderProps) {
 
   const adminShortcutRef = useRef<AdminShortcutState>({ count: 0, lastClickAt: 0 });
+  const logoReloadTimerRef = useRef<number | null>(null);
   const historyNavigationFrameRef = useRef<number | null>(null);
-  const langDropdownRef = useRef<HTMLDivElement>(null);
-
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
   const [language] = useState<PublicLanguage>(readPublicLanguage);
   const [isLanguageSwitching, setIsLanguageSwitching] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isLangDropdownOpen, setIsLangDropdownOpen] = useState(false);
+
+  useEffect(() => () => {
+    if (logoReloadTimerRef.current !== null) window.clearTimeout(logoReloadTimerRef.current);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -154,27 +143,21 @@ export default function Header({
     }
   }, [language]);
 
-  // Đóng dropdown ngôn ngữ khi click ra ngoài
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (langDropdownRef.current && !langDropdownRef.current.contains(event.target as Node)) {
-        setIsLangDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
   const handleLanguageChange = (nextLanguage: PublicLanguage) => {
-    setIsLangDropdownOpen(false);
     if (nextLanguage === language || isLanguageSwitching) return;
     setIsLanguageSwitching(true);
     try {
       localStorage.setItem('vovinam_language', nextLanguage);
+    } catch {
+      // The translation cookie can still work when the local cache is full.
+    }
+    try {
       writeGoogleTranslateCookie(nextLanguage);
     } catch (error) {
       console.error('[Language] Không thể lưu lựa chọn ngôn ngữ.', error);
     }
+    // Let the progress layer paint first, then reload exactly once. Avoiding a
+    // state render before reload reduces work on image-heavy pages.
     window.setTimeout(() => window.location.reload(), 80);
   };
 
@@ -206,6 +189,7 @@ export default function Header({
     const nextHash = `#${sectionId}`;
     if (window.location.hash !== nextHash) {
       window.history.pushState({ vovinamSection: sectionId }, '', nextHash);
+      window.dispatchEvent(new Event('vovinam:section-view'));
     }
     scrollToSection(sectionId);
     if (sectionId === 'section-contact') {
@@ -258,27 +242,25 @@ export default function Header({
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [isMobileMenuOpen]);
 
-  // Xử lý Click Logo (bao gồm tính năng bấm 5 lần mở Admin)
-  const handleLogoClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleLogoClick = () => {
+    setIsMobileMenuOpen(false);
+    if (logoReloadTimerRef.current !== null) {
+      window.clearTimeout(logoReloadTimerRef.current);
+      logoReloadTimerRef.current = null;
+    }
     const shortcut = advanceAdminShortcut(adminShortcutRef.current, Date.now());
     adminShortcutRef.current = shortcut.state;
-
     if (shortcut.shouldOpenAdmin) {
-      e.preventDefault();
-      e.stopPropagation();
-      setIsMobileMenuOpen(false);
       window.history.pushState({ vovinamAdmin: true }, '', ADMIN_HASH);
       setIsAdmin(true);
       return;
     }
 
-    setIsMobileMenuOpen(false);
+    // Allow a sequence of clicks before reloading the public page at the top.
     if (!isAdmin) {
-      if (window.location.hash) {
-        window.history.pushState({ vovinamSection: 'section-about' }, '', '/');
-      }
-      setActiveNavSection?.('section-about');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      logoReloadTimerRef.current = window.setTimeout(() => {
+        window.location.assign(`${window.location.pathname}${window.location.search}`);
+      }, ADMIN_SHORTCUT_MAX_GAP_MS);
     }
   };
 
@@ -288,7 +270,7 @@ export default function Header({
     { id: 'section-tournaments', name: language === 'en' ? 'Tournaments' : 'Giải đấu', icon: <Swords className="w-3.5 h-3.5" /> },
     { id: 'section-highlights', name: 'Highlights', icon: <Play className="w-3.5 h-3.5" /> },
     { id: 'section-achievements', name: language === 'en' ? 'Achievements' : 'Thành tích', icon: <Award className="w-3.5 h-3.5" /> },
-    { id: 'section-coaches', name: language === 'en' ? 'Coaches' : 'Huấn luyện viên', icon: <User className="w-3.5 h-3.5" /> },
+    { id: 'section-coaches', name: language === 'en' ? 'Coaches' : 'Huấn luyện', icon: <User className="w-3.5 h-3.5" /> },
     { id: 'section-members', name: language === 'en' ? 'Members' : 'Môn sinh', icon: <CheckCircle className="w-3.5 h-3.5" /> },
     { id: 'section-clubs', name: language === 'en' ? 'Locations' : 'Điểm tập', icon: <MapPin className="w-3.5 h-3.5" /> },
     { id: 'section-contact', name: language === 'en' ? 'Contact' : 'Liên hệ', icon: <Mail className="w-3.5 h-3.5" /> }
@@ -306,18 +288,18 @@ export default function Header({
         </div>
       )}
       <div className="mx-auto flex h-20 w-full max-w-[1600px] flex-row items-center gap-2 px-2 sm:px-3 lg:px-4">
-        {/* Brand Logo and Name */}
+        {/* Brand Logo and Name - Left Aligned */}
         <div 
           onClick={handleLogoClick}
-          className="notranslate group flex flex-shrink-0 cursor-pointer touch-manipulation select-none items-center gap-2 active:scale-[0.98] transition-transform md:gap-2.5" 
-          translate="no"
+          onDoubleClick={event => event.preventDefault()}
+          className="notranslate group flex min-w-0 cursor-pointer touch-manipulation select-none items-center gap-1 active:scale-[0.98] transition-transform sm:shrink-0 min-[390px]:gap-2 md:gap-2.5" translate="no"
           title="CLB Vovinam Xóm Chiếu"
           role="button"
           tabIndex={0}
           onKeyDown={event => {
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault();
-              handleLogoClick(event as any);
+              handleLogoClick();
             }
           }}
         >
@@ -360,20 +342,19 @@ export default function Header({
               <span className="h-px flex-1 bg-gradient-to-r from-[#FFF200] to-transparent" />
             </div>
             <h1 className="relative flex items-center gap-1 whitespace-nowrap text-[11px] font-black uppercase italic leading-none tracking-[-0.025em] text-[#FFF200] drop-shadow-[0_2px_2px_rgba(0,22,55,0.9)] sm:text-sm md:text-base lg:text-lg">
-              <Swords className="h-3.5 w-3.5 flex-shrink-0 text-[#FFF200] drop-shadow-[0_0_5px_rgba(255,242,0,0.8)] md:h-4 md:w-4" />
-              <span>Vovinam Xóm Chiếu</span>
+              <Swords className="h-3.5 w-3.5 flex-shrink-0 text-[#FFF200] drop-shadow-[0_0_5px_rgba(255,242,0,0.8)] max-[400px]:hidden md:h-4 md:w-4" />
+              <span className="max-[350px]:whitespace-normal max-[350px]:leading-tight">Vovinam Xóm Chiếu</span>
             </h1>
             <div className="relative mt-1 hidden items-center gap-1.5 sm:flex">
               <span className="inline-flex h-1.5 w-1.5 rounded-full bg-[#FFF200] shadow-[0_0_7px_rgba(255,242,0,0.9)] animate-pulse" />
-              <p className="truncate text-[7px] font-bold uppercase tracking-[0.08em] text-white/90 md:text-[8px] lg:text-[9px]">
+              <p className="truncate text-[7px] font-bold uppercase tracking-[0.08em] text-white/90 md:text-[8px] lg:text-[9px] lg:max-[1152px]:max-w-44 lg:max-[1152px]:whitespace-normal">
                 {language === 'en' ? 'Unwavering spirit of Vietnamese martial arts' : 'Sắt son võ đạo Việt Nam'}
               </p>
             </div>
-          </div>
-        </div>
+          </div>        </div>
 
-        {/* Navigation & Actions Container - Right Aligned */}
-        <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1.5 md:gap-2">
+{/* Navigation & Actions Container - Right Aligned */}
+        <div className="ml-auto flex shrink-0 items-center justify-end gap-1.5 md:gap-2 lg:min-w-0 lg:flex-1">
           {!isAdmin && (
             <nav className="notranslate hidden min-w-0 flex-1 flex-row items-center justify-start gap-0.5 whitespace-nowrap py-1 pl-1 lg:flex xl:justify-end" translate="no" aria-label={language === 'en' ? 'Main navigation' : 'Điều hướng chính'}>
               {navSections.map((sec) => (
@@ -384,7 +365,7 @@ export default function Header({
                     e.preventDefault();
                     navigateToSection(sec.id);
                   }}
-                  className={`flex items-center px-1.5 py-1 md:px-2 md:py-1.5 rounded-lg text-[8px] md:text-[8.5px] xl:text-[9px] font-bold uppercase tracking-wide cursor-pointer border transition-all duration-200 ${
+                  className={`flex items-center px-2 py-1.5 lg:max-[1152px]:px-1 rounded-lg text-[8.5px] xl:text-[9px] font-bold uppercase tracking-wide cursor-pointer border transition-all duration-200 ${
                     activeNavSection === sec.id
                       ? 'bg-[#FFF200] text-[#0054A6] border-[#FFF200] font-black shadow-md shadow-yellow-500/20 scale-105'
                       : 'text-blue-100 hover:text-white hover:bg-white/10 hover:shadow border-transparent hover:border-white/15'
@@ -396,46 +377,13 @@ export default function Header({
             </nav>
           )}
 
-          {/* Desktop Language Selector - Custom Dropdown kèm cờ */}
           {!isAdmin && (
-            <div ref={langDropdownRef} className="notranslate relative hidden flex-shrink-0 sm:block" translate="no">
-              <button
-                type="button"
-                disabled={isLanguageSwitching}
-                onClick={() => setIsLangDropdownOpen((prev) => !prev)}
-                className="flex h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-gradient-to-b from-white/15 to-white/5 px-2.5 text-[10px] font-black text-white shadow-sm transition hover:border-[#FFF200]/60 hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-[#FFF200]/30"
-                aria-label={language === 'en' ? 'Select language' : 'Chọn ngôn ngữ'}
-              >
-                <LanguageFlag language={language} />
-                <span>{language.toUpperCase()}</span>
-                <ChevronDown className={`h-3 w-3 text-white transition-transform duration-200 ${isLangDropdownOpen ? 'rotate-180' : ''}`} />
-              </button>
-
-              {isLangDropdownOpen && (
-                <div className="absolute right-0 top-full mt-1.5 w-24 overflow-hidden rounded-xl border border-white/20 bg-[#004285] p-1 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150">
-                  <button
-                    type="button"
-                    onClick={() => handleLanguageChange('vi')}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[10px] font-black transition ${
-                      language === 'vi' ? 'bg-[#FFF200] text-[#0054A6]' : 'text-white hover:bg-white/15'
-                    }`}
-                  >
-                    <LanguageFlag language="vi" />
-                    <span>VI</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleLanguageChange('en')}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[10px] font-black transition ${
-                      language === 'en' ? 'bg-[#FFF200] text-[#0054A6]' : 'text-white hover:bg-white/15'
-                    }`}
-                  >
-                    <LanguageFlag language="en" />
-                    <span>EN</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            <LanguagePicker
+              language={language}
+              disabled={isLanguageSwitching}
+              onChange={handleLanguageChange}
+              onOpen={() => setIsMobileMenuOpen(false)}
+            />
           )}
 
           {!isAdmin && (
@@ -456,10 +404,8 @@ export default function Header({
 
         </div>
       </div>
-
-      {/* Mobile Menu Dropdown */}
       {!isAdmin && isMobileMenuOpen && (
-        <div className="absolute inset-x-0 top-full z-40 border-b border-blue-950/40 bg-[#00498f]/98 px-3 pb-4 pt-3 shadow-2xl backdrop-blur-md lg:hidden" id="mobile-category-menu">
+        <div className="absolute inset-x-0 top-full z-40 max-h-[calc(100dvh-5.25rem)] overflow-y-auto border-b border-blue-950/40 bg-[#00498f]/98 px-3 pb-4 pt-3 shadow-2xl backdrop-blur-md lg:hidden" id="mobile-category-menu">
           <nav className="notranslate mx-auto grid max-w-[1600px] grid-cols-2 gap-2" translate="no" aria-label={language === 'en' ? 'Categories' : 'Danh mục'}>
             {navSections.map((sec) => (
               <a
@@ -480,36 +426,6 @@ export default function Header({
               </a>
             ))}
           </nav>
-
-          {/* Mobile Language Selector */}
-          <div className="notranslate mx-auto mt-3 flex max-w-[1600px] items-center justify-between rounded-xl border border-white/15 bg-white/10 px-3 py-2 sm:hidden" translate="no">
-            <span className="flex items-center gap-2 text-[10px] font-black uppercase tracking-wide text-blue-100">
-              <Globe2 className="h-4 w-4 text-[#FFF200]" />
-              {language === 'en' ? 'Language' : 'Ngôn ngữ'}
-            </span>
-            <div className="flex items-center gap-1.5 rounded-lg border border-white/20 bg-[#003f80] p-1">
-              <button
-                type="button"
-                onClick={() => handleLanguageChange('vi')}
-                className={`flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-black transition ${
-                  language === 'vi' ? 'bg-[#FFF200] text-[#0054A6]' : 'text-white'
-                }`}
-              >
-                <LanguageFlag language="vi" />
-                <span>VI</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleLanguageChange('en')}
-                className={`flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-black transition ${
-                  language === 'en' ? 'bg-[#FFF200] text-[#0054A6]' : 'text-white'
-                }`}
-              >
-                <LanguageFlag language="en" />
-                <span>EN</span>
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </header>

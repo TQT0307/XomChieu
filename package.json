@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "engines": {
-    "node": "24.x"
+    "node": ">=20"
   },
   "scripts": {
     "dev": "tsx api/index.ts",
@@ -13,7 +13,9 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "verify": "npm test && npm run build",
+    "deploy:production": "npm run verify && npx --yes vercel deploy . --prod --skip-domain --yes --scope tqt0307s-projects"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",
@@ -25,7 +27,7 @@
     "jszip": "^3.10.1",
     "lucide-react": "^0.546.0",
     "mongodb": "^7.5.0",
-    "nodemailer": "^9.0.5",
+    "nodemailer": "^9.0.3",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "redis": "^6.1.0"
@@ -35,11 +37,8 @@
     "@types/jszip": "^3.4.1",
     "@types/node": "^22.14.0",
     "@types/nodemailer": "^8.0.1",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.4",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
-    "postcss": "^8.5.26",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",

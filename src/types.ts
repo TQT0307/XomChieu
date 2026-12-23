@@ -133,10 +133,13 @@ export interface Tournament {
   achievements?: string; // Các thành tích đạt được, mỗi dòng một nội dung
 }
 
+export type TrainingCourse = 'fundamentals' | 'self-defense-competition';
+
 export interface Club {
   id: string; // ID tự chọn
   image: string;
   name: string;
+  trainingCourse?: TrainingCourse; // Khóa tập mà CLB phụ trách
   headCoach: string; // HLV phụ trách (người chính)
   coachIds?: string[]; // Danh sách ID huấn luyện viên phụ trách
   address: string; // Địa chỉ
@@ -159,7 +162,6 @@ export interface Highlight {
   mediaNotes?: string[]; // Ghi chú tương ứng theo thứ tự của từng ảnh/video
   tournamentId?: string; // Giải đấu liên kết
   tournamentName?: string; // Lưu tên giải để lọc và vẫn hiển thị nếu giải đổi ID
-  contentType: 'thi đấu' | 'tập luyện' | 'thăng cấp đai' | 'sự kiện' | 'giải trí';
 }
 
 export interface BannerConfig {

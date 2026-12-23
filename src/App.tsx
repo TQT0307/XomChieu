@@ -3,12 +3,11 @@ import Header from './components/Header';
 import UserView from './components/UserView';
 import AdminErrorBoundary from './components/AdminErrorBoundary';
 import PublicErrorBoundary from './components/PublicErrorBoundary';
-import ClubDetailModal from './components/ClubDetailModal';
 import VisitorNamePrompt from './components/VisitorNamePrompt';
-import { startVisitorAnalytics } from './utils/visitorAnalytics';
 const AdminPanel = lazy(() => import('./components/AdminPanel'));
 const ArticleDetailModal = lazy(() => import('./components/ArticleDetailModal'));
 const HighlightDetailModal = lazy(() => import('./components/HighlightDetailModal'));
+const ClubDetailModal = lazy(() => import('./components/ClubDetailModal'));
 const TournamentDetailModal = lazy(() => import('./components/TournamentDetailModal'));
 const AchievementDetailModal = lazy(() => import('./components/AchievementDetailModal'));
 const CoachDetailModal = lazy(() => import('./components/CoachDetailModal'));
@@ -37,9 +36,10 @@ import {
   matchesDetailIdentifier,
 } from './utils/detailRoutes';
 import { mergeConcurrentKeyData } from './utils/syncConflictMerge';
-import { formatSectionBrowserTitle } from './utils/browserTitle';
+import { formatBrowserTitle } from './utils/browserTitle';
 import { isAdminHash } from './utils/adminRoute';
 import { warmImageCache } from './utils/imageWarmup';
+import { updateSeoMetadata } from './utils/seoMetadata';
 
 type SyncKey =
   | 'categories'
@@ -64,13 +64,23 @@ const SYNC_KEYS: SyncKey[] = [
   'webConfig'
 ];
 
+// Browser storage may be blocked or full even after a successful server response.
+const readLocal = (key: string) => {
+  try { return localStorage.getItem(key); } catch { return null; }
+};
+const writeLocal = (key: string, value: string) => {
+  try { localStorage.setItem(key, value); } catch { /* optional cache */ }
+};
+
 const readCachedValue = <T,>(key: string, fallback: T): T => {
   try {
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) as T : fallback;
+    const saved = readLocal(key);
+    if (!saved) return fallback;
+    const parsed = JSON.parse(saved);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== Array.isArray(fallback)) return fallback;
+    return parsed as T;
   } catch (error) {
     console.warn(`Dữ liệu tạm ${key} bị lỗi và đã được bỏ qua.`, error);
-    localStorage.removeItem(key);
     return fallback;
   }
 };
@@ -118,53 +128,38 @@ export default function App() {
 
     const backgroundTimer = window.setTimeout(() => {
       void warmImageCache([
-        ...articles.slice(0, 3).map(item => item.image),
-        ...tournaments.slice(0, 2).map(item => item.image),
-        ...highlights.slice(0, 3).map(item => item.thumbnail),
-        ...achievements.slice(0, 3).map(item => item.image),
-        ...clubs.slice(0, 2).map(item => item.image),
-        ...coaches.slice(0, 4).map(item => item.photo),
-        ...members.slice(0, 4).map(item => item.photo)
-      ], 2);
-    }, 1600);
+        ...articles.slice(0, 6).map(item => item.image),
+        ...tournaments.slice(0, 4).map(item => item.image),
+        ...highlights.slice(0, 6).flatMap(item => [item.thumbnail, ...(item.mediaUrls || []).slice(0, 1)]),
+        ...achievements.slice(0, 6).map(item => item.image),
+        ...clubs.slice(0, 4).map(item => item.image),
+        ...coaches.slice(0, 8).map(item => item.photo),
+        ...members.slice(0, 8).map(item => item.photo)
+      ], 3);
+    }, 350);
 
     return () => window.clearTimeout(backgroundTimer);
   }, [webConfig.logo, webConfig.banners, articles, tournaments, highlights, achievements, clubs, coaches, members]);
 
   // Mode & navigation
   const [isAdmin, setIsAdmin] = useState(() => isAdminHash(window.location.hash));
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [adminSessionStatus, setAdminSessionStatus] = useState<'checking' | 'admin' | 'guest'>('checking');
-  const adminDeviceStorageKey = 'vovinam_verified_admin_device';
 
-  // Verify the HttpOnly Admin cookie before enabling public prompts or tracking.
-  // Admins returning to the website remain excluded on the same device/session.
   useEffect(() => {
-    if (isAdmin) {
-      setAdminSessionStatus('admin');
-      return;
-    }
+    if (isAdmin) return;
+    let dispose: (() => void) | undefined;
     let cancelled = false;
-    setAdminSessionStatus('checking');
-    const isRememberedAdminDevice = () => {
-      try { return window.localStorage.getItem(adminDeviceStorageKey) === 'verified'; }
-      catch { return false; }
+    const timer = window.setTimeout(() => {
+      void import('./utils/visitorAnalytics').then(module => {
+        if (!cancelled) dispose = module.startVisitorAnalytics();
+      }).catch(() => {});
+    }, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      dispose?.();
     };
-    void fetch('/api/admin-session', { credentials: 'same-origin', cache: 'no-store' })
-      .then(response => {
-        if (cancelled) return;
-        if (response.ok) {
-          try { window.localStorage.setItem(adminDeviceStorageKey, 'verified'); } catch { /* Storage can be unavailable. */ }
-          setAdminSessionStatus('admin');
-          return;
-        }
-        setAdminSessionStatus(isRememberedAdminDevice() ? 'admin' : 'guest');
-      })
-      .catch(() => {
-        if (!cancelled) setAdminSessionStatus(isRememberedAdminDevice() ? 'admin' : 'guest');
-      });
-    return () => { cancelled = true; };
   }, [isAdmin]);
+  const [isDownloading, setIsDownloading] = useState(false);
 
   // Keep the browser tab icon and title synchronized with Admin web settings.
   useEffect(() => {
@@ -184,13 +179,10 @@ export default function App() {
       document.head.appendChild(appleIcon);
     }
     appleIcon.href = logo;
-  }, [webConfig.logo]);
+    document.title = formatBrowserTitle(webConfig.seoTitle, webConfig.clbName);
+    updateSeoMetadata(webConfig);
+  }, [webConfig]);
   const [activeNavSection, setActiveNavSection] = useState('section-about');
-
-  // Keep the browser tab synchronized with the public section currently in view.
-  useEffect(() => {
-    document.title = formatSectionBrowserTitle(activeNavSection, isAdmin);
-  }, [activeNavSection, isAdmin]);
 
   useEffect(() => {
     const openAdminFromDirectUrl = () => {
@@ -200,21 +192,6 @@ export default function App() {
     openAdminFromDirectUrl();
     return () => window.removeEventListener('hashchange', openAdminFromDirectUrl);
   }, []);
-
-  // Load the tiny analytics client after the public UI is already interactive.
-  useEffect(() => {
-    if (isAdmin || adminSessionStatus !== 'guest') return;
-    let dispose: (() => void) | undefined;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      if (!cancelled) dispose = startVisitorAnalytics();
-    }, 1200);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      dispose?.();
-    };
-  }, [isAdmin, adminSessionStatus]);
   const [hasLoadedServerData, setHasLoadedServerData] = useState(false);
   const hasLoadedServerDataRef = useRef(false);
 
@@ -328,7 +305,7 @@ export default function App() {
             );
 
             if (changedKeys.length === 0) {
-              const localUpdated = Number(localStorage.getItem('vovinam_last_updated') || 0);
+              const localUpdated = Number(readLocal('vovinam_last_updated') || 0);
               if (localUpdated === serverUpdated && serverUpdated > 0) return;
               const changedKey = typeof statusOrData.changedKey === 'string'
                 ? statusOrData.changedKey as SyncKey
@@ -372,7 +349,7 @@ export default function App() {
             ...serverKeyVersionsRef.current,
             ...(data.keyVersions || remoteVersions)
           };
-          localStorage.setItem('vovinam_last_updated', String(data.lastUpdated || serverUpdated));
+          writeLocal('vovinam_last_updated', String(data.lastUpdated || serverUpdated));
           initialSyncCompletedRef.current = true;
           setHasLoadedServerData(true);
           hasLoadedServerDataRef.current = true;
@@ -401,7 +378,7 @@ export default function App() {
       pollTimer = setTimeout(async () => {
         await fetchServerData();
         if (isMounted) scheduleNextPoll();
-      }, document.hidden ? 180000 : 30000);
+      }, document.hidden ? 120000 : 12000);
     };
 
     const handleVisibilityChange = () => {
@@ -531,8 +508,8 @@ export default function App() {
           queue.retryCount = 0;
           lastServerDataRef.current[key] = savedData;
           serverKeyVersionsRef.current[key] = Number(payload.keyVersion || payload.lastUpdated || Date.now());
-          localStorage.setItem('vovinam_last_updated', String(payload.lastUpdated || Date.now()));
-          localStorage.setItem('vovinam_sync_broadcast', JSON.stringify({
+          writeLocal('vovinam_last_updated', String(payload.lastUpdated || Date.now()));
+          writeLocal('vovinam_sync_broadcast', JSON.stringify({
             key,
             lastUpdated: payload.lastUpdated || Date.now()
           }));
@@ -563,7 +540,7 @@ export default function App() {
         }
       } catch (error) {
         console.error(`Network error syncing ${key} to server API:`, error);
-        localStorage.setItem('vovinam_last_updated', '0');
+        writeLocal('vovinam_last_updated', '0');
         // Keep the newest unsaved Admin state and retry with bounded exponential
         // backoff. A temporary Firebase/Redis/network failure must not silently
         // discard the edit after the UI has already shown it locally.
@@ -770,10 +747,10 @@ export default function App() {
           );
         }
         if (payload.lastUpdated) {
-          localStorage.setItem(
+          writeLocal(
             'vovinam_last_updated',
             String(Math.max(
-              Number(localStorage.getItem('vovinam_last_updated') || 0),
+              Number(readLocal('vovinam_last_updated') || 0),
               Number(payload.lastUpdated)
             ))
           );
@@ -855,7 +832,12 @@ export default function App() {
           const article = articles.find(
             item => matchesDetailIdentifier(route.id, item.id, item.title) && item.status !== false
           );
-          const routeKey = `article:${route.id}`;
+          // The public URL uses a readable slug, while click handling starts
+          // from the internal ID. Always deduplicate with the canonical ID so
+          // the hash update cannot count the same open a second time.
+          const routeKey = article
+            ? `article:${String(article.id)}`
+            : `article:${route.id}`;
           if (article && countedArticleRouteRef.current !== routeKey) {
             countedArticleRouteRef.current = routeKey;
             handleSelectArticle(article);
@@ -869,9 +851,7 @@ export default function App() {
           break;
         case 'club':
           setSelectedClub(
-            // CLB đã được phân công và đang hiển thị trong hồ sơ HLV phải luôn mở được,
-            // kể cả khi CLB đó đang ẩn khỏi danh sách CLB công khai.
-            clubs.find(item => matchesDetailIdentifier(route.id, item.id, item.name)) || null
+            clubs.find(item => matchesDetailIdentifier(route.id, item.id, item.name) && item.status !== false) || null
           );
           break;
         case 'coach':
@@ -909,7 +889,7 @@ export default function App() {
     window.history.replaceState(
       { vovinamSection: 'section-about' },
       '',
-      '/'
+      '#section-about'
     );
   };
 
@@ -986,7 +966,7 @@ export default function App() {
                 }
               });
               serverKeyVersionsRef.current = data.keyVersions || {};
-              localStorage.setItem('vovinam_last_updated', String(data.lastUpdated || 0));
+              writeLocal('vovinam_last_updated', String(data.lastUpdated || 0));
             }}
             onBackToWebsite={handleBackToWebsite}
           />
@@ -1013,7 +993,7 @@ export default function App() {
             activeNavSection={activeNavSection}
             setActiveNavSection={setActiveNavSection}
           />
-          <VisitorNamePrompt disabled={adminSessionStatus !== 'guest'} />
+          <VisitorNamePrompt />
           </PublicErrorBoundary>
         )}
       </main>
@@ -1048,13 +1028,13 @@ export default function App() {
         clubs={clubs}
         achievements={achievements}
         onClose={() => closeSelectedDetail('coach', setSelectedCoach)}
-        onSelectClub={(club) => {
-          setSelectedCoach(null);
-          openClubDetail(club);
-        }}
         onSelectAchievement={(achievement) => {
           setSelectedCoach(null);
           openAchievementDetail(achievement);
+        }}
+        onSelectClub={(club) => {
+          setSelectedCoach(null);
+          openClubDetail(club);
         }}
       />
 

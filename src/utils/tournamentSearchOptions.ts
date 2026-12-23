@@ -10,12 +10,36 @@ interface TournamentNameRecord {
   name: string;
 }
 
+export const resolveTournamentName = (record: TournamentLinkedRecord, tournamentById: ReadonlyMap<string, TournamentNameRecord>): string =>
+  String(tournamentById.get(record.tournamentId || '')?.name || record.tournamentName || '').trim();
+
+export const matchesSelectedTournament = (record: TournamentLinkedRecord, tournamentById: ReadonlyMap<string, TournamentNameRecord>, selectedName: string): boolean =>
+  normalizeSmartSearchText(resolveTournamentName(record, tournamentById)) === normalizeSmartSearchText(selectedName);
+
 export interface TournamentSearchOption {
   key: string;
   value: string;
   label: string;
   meta: string;
 }
+
+export const getTournamentGroup = (name: string): string => {
+  const normalized = normalizeSmartSearchText(name);
+  if (/\bdai hoi\b/.test(normalized)) return 'Đại hội';
+  if (/\bvo dich\b/.test(normalized)) return 'Vô địch';
+  if (/\bhoc sinh\b|\bphu dong\b/.test(normalized)) return 'Học sinh';
+  if (/\bnang khieu\b/.test(normalized)) return 'Năng khiếu';
+  if (/\btre\b/.test(normalized)) return 'Trẻ';
+  return 'Các giải khác';
+};
+
+export const getHighlightGroup = (name: string): string => {
+  const normalized = normalizeSmartSearchText(name);
+  if (/\bthang cap\b/.test(normalized)) return 'Thi thăng cấp';
+  if (/\bdau tap\b/.test(normalized)) return 'Đấu tập';
+  if (/\bgiai tri\b/.test(normalized)) return 'Giải trí';
+  return getTournamentGroup(name);
+};
 
 export const buildTournamentSearchOptions = (
   records: TournamentLinkedRecord[],
@@ -29,11 +53,7 @@ export const buildTournamentSearchOptions = (
   records.forEach(record => {
     if (visibleOnly && record.status === false) return;
 
-    const tournamentName = String(
-      tournamentById.get(record.tournamentId || '')?.name ||
-      record.tournamentName ||
-      ''
-    ).trim();
+    const tournamentName = resolveTournamentName(record, tournamentById);
     if (!tournamentName) return;
 
     const normalizedName = normalizeSmartSearchText(tournamentName);

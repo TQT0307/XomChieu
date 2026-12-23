@@ -6,11 +6,13 @@ export interface SmartSearchOption {
   label: string;
   value: string;
   meta?: string;
+  group?: string;
 }
 
 interface SmartSearchInputProps {
   value: string;
   onChange: (value: string) => void;
+  onSelectOption?: (option: SmartSearchOption) => void;
   options: SmartSearchOption[];
   placeholder: string;
   ariaLabel: string;
@@ -24,6 +26,7 @@ interface SmartSearchInputProps {
 export default function SmartSearchInput({
   value,
   onChange,
+  onSelectOption,
   options,
   placeholder,
   ariaLabel,
@@ -34,6 +37,7 @@ export default function SmartSearchInput({
   className = ''
 }: SmartSearchInputProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const isDark = theme === 'dark';
 
@@ -61,6 +65,20 @@ export default function SmartSearchInput({
     ? 'text-white placeholder:text-slate-600'
     : 'text-slate-800 placeholder:text-slate-400';
   const accentClass = isDark ? 'text-[#FFF200]' : 'text-[#0054A6]';
+  const groupedOptions = options.some(option => option.group)
+    ? Array.from(new Set(options.map(option => option.group || 'Các giải khác'))).map(group => ({
+        name: group,
+        options: options.filter(option => (option.group || 'Các giải khác') === group)
+      })).sort((a, b) => Number(a.name === 'Các giải khác') - Number(b.name === 'Các giải khác'))
+    : null;
+
+  const renderOption = (option: SmartSearchOption) => (
+    <button type="button" key={option.key} onClick={() => { if (onSelectOption) onSelectOption(option); else onChange(option.value); setIsOpen(false); }}
+      className={`flex w-full items-start justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${isDark ? 'hover:bg-slate-900' : 'hover:bg-blue-50'}`}>
+      <span className={`min-w-0 flex-1 text-[11px] font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>{option.label}</span>
+      {option.meta && <span className="max-w-[45%] shrink-0 text-[10px] text-slate-400">{option.meta}</span>}
+    </button>
+  );
 
   return (
     <div ref={rootRef} className={`relative ${className}`}>
@@ -137,26 +155,17 @@ export default function SmartSearchInput({
           }`}>
             {options.length === 0 ? (
               <p className="px-3 py-6 text-center text-xs text-slate-400">Chưa có dữ liệu trong mục này.</p>
-            ) : options.map(option => (
-              <button
-                type="button"
-                key={option.key}
-                onClick={() => {
-                  onChange(option.value);
-                  setIsOpen(false);
-                }}
-                className={`flex w-full items-start justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${
-                  isDark ? 'hover:bg-slate-900' : 'hover:bg-blue-50'
-                }`}
-              >
-                <span className={`min-w-0 flex-1 truncate text-[11px] font-bold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
-                  {option.label}
-                </span>
-                {option.meta && (
-                  <span className="max-w-[45%] truncate text-[10px] text-slate-400">{option.meta}</span>
-                )}
-              </button>
-            ))}
+            ) : groupedOptions ? groupedOptions.map(group => (
+              <div key={group.name}>
+                <button type="button" aria-expanded={openGroup === group.name}
+                  onClick={() => setOpenGroup(current => current === group.name ? null : group.name)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-3 text-left text-xs font-black ${isDark ? 'text-yellow-300 hover:bg-slate-900' : 'text-blue-800 hover:bg-blue-50'}`}>
+                  <span>{group.name}</span>
+                  <span className="flex items-center gap-2 text-[10px] text-slate-400">{group.options.length} giải {openGroup === group.name ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}</span>
+                </button>
+                {openGroup === group.name && <div className={`ml-3 border-l pl-2 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>{group.options.map(renderOption)}</div>}
+              </div>
+            )) : options.map(renderOption)}
           </div>
         </div>
       )}

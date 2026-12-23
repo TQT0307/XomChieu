@@ -23,7 +23,7 @@ test('analytics summary is protected by the Super Admin session', () => {
 });
 
 test('public analytics loads after the application and uses a five minute heartbeat', () => {
-  assert.match(appSource, /import \{ startVisitorAnalytics \} from '\.\/utils\/visitorAnalytics'/);
+  assert.match(appSource, /import\('\.\/utils\/visitorAnalytics'\)/);
   assert.match(appSource, /setTimeout\(\(\) => \{[\s\S]*startVisitorAnalytics\(\)[\s\S]*\}, 1200\)/);
   assert.match(trackerSource, /HEARTBEAT_INTERVAL_MS = 5 \* 60 \* 1000/);
   assert.match(trackerSource, /keepalive: true/);
@@ -43,35 +43,30 @@ test('authenticated Admin visits are excluded before analytics storage', () => {
 test('optional visitor name never collects email, avatar or full IP identity', () => {
   assert.doesNotMatch(apiSource, /type AnalyticsTrackPayload[\s\S]{0,1000}\b(email|avatar|displayName|fullName)\b/);
   assert.match(apiSource, /normalizeAnalyticsVisitorName/);
-  assert.match(visitorPromptSource, /Bạn có thể nhập tên để website nhận diện/);
-  assert.match(visitorPromptSource, /required/);
-  assert.match(visitorPromptSource, /aria-label="Đóng form nhập tên"/);
+  assert.match(visitorPromptSource, /aria-label="Đóng form"/);
+  assert.match(visitorPromptSource, /onClick=\{skipPrompt\}/);
+  assert.match(visitorPromptSource, /touch-manipulation/);
   assert.match(visitorPromptSource, /event\.target === event\.currentTarget/);
   assert.doesNotMatch(visitorPromptSource, /Bỏ qua lần này/);
 });
 
-test('visitor name prompt opens after scrolling and remembers the decision', () => {
-  assert.match(visitorPromptSource, /PROMPT_SCROLL_THRESHOLD = 24/);
-  assert.match(visitorPromptSource, /getStoredVisitorName/);
-  assert.match(visitorPromptSource, /window\.addEventListener\('scroll'/);
-  assert.match(visitorPromptSource, /document\.body\.style\.overflow = 'hidden'/);
+test('visitor name prompt opens on arrival and remembers a skipped visit for the session', () => {
+  assert.match(visitorPromptSource, /hasCompletedPrompt\(\)/);
+  assert.match(visitorPromptSource, /window\.location\.hash\.startsWith\('#admin'\)/);
+  assert.match(visitorPromptSource, /setVisible\(true\)/);
   assert.match(visitorPromptSource, /identifyVisitor\(normalizedName\)/);
-  assert.match(visitorPromptSource, /dismissWithoutSaving/);
-  assert.doesNotMatch(visitorPromptSource, /(localStorage|sessionStorage)\.setItem\([^\n]*skipped/i);
-  assert.match(appSource, /adminSessionStatus/);
-  assert.match(appSource, /fetch\('\/api\/admin-session'/);
+  assert.match(visitorPromptSource, /identifyVisitor\(''\)/);
+  assert.match(trackerSource, /sessionStorage\.setItem\(VISITOR_NAME_DECISION_KEY, 'skipped'\)/);
+  assert.doesNotMatch(trackerSource, /localStorage\.setItem\([^\n]*skipped/i);
 });
-test('analytics backup action is beside refresh and reuses the protected backup flow', () => {
-  assert.match(analyticsPanelSource, /onBackup\?: \(\) => void \| Promise<void>/);
-  assert.match(analyticsPanelSource, /Sao lưu ngay/);
+test('analytics refresh and the separate admin backup action remain available', () => {
   assert.match(analyticsPanelSource, /Làm mới/);
-  assert.match(adminSource, /<AdminAnalyticsPanel[\s\S]{0,240}onBackup=\{handleCreateCloudBackup\}/);
+  assert.match(adminSource, /onClick=\{handleCreateCloudBackup\}/);
 });
 
 test('analytics dates use day month year while chart labels use day month', () => {
-  assert.match(analyticsPanelSource, /formatChartDate/);
-  assert.match(analyticsPanelSource, /parts\.day/);
-  assert.match(analyticsPanelSource, /parts\.year/);
+  assert.match(analyticsPanelSource, /toLocaleString\('vi-VN', \{ dateStyle: 'short'/);
+  assert.match(analyticsPanelSource, /day\.date\.slice\(8, 10\).*day\.date\.slice\(5, 7\)/);
 });
 test('admin analytics shows each visitor visit count explicitly', () => {
   assert.match(analyticsPanelSource, /Lần truy cập/);
@@ -87,5 +82,5 @@ test('analytics keeps recent viewed sections and paginates visitors by fifteen r
   assert.match(analyticsPanelSource, /pagedVisitors\.map/);
   assert.match(analyticsPanelSource, /visitor\.viewedPaths/);
   assert.match(analyticsPanelSource, /className="space-y-6"/);
-  assert.match(analyticsPanelSource, /repeat\(14,minmax\(34px,1fr\)\)/);
+  assert.match(analyticsPanelSource, /14 ngày gần nhất/);
 });

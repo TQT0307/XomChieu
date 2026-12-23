@@ -10,8 +10,8 @@ interface CoachDetailModalProps {
   clubs: Club[];
   achievements: Achievement[];
   onClose: () => void;
-  onSelectClub?: (club: Club) => void;
   onSelectAchievement?: (achievement: Achievement) => void;
+  onSelectClub?: (club: Club) => void;
 }
 
 export default function CoachDetailModal({
@@ -19,8 +19,8 @@ export default function CoachDetailModal({
   clubs,
   achievements,
   onClose,
-  onSelectClub,
-  onSelectAchievement
+  onSelectAchievement,
+  onSelectClub
 }: CoachDetailModalProps) {
   const [isPhotoViewerOpen, setIsPhotoViewerOpen] = useState(false);
   useModalScrollLock(Boolean(coach), onClose);
@@ -247,7 +247,7 @@ export default function CoachDetailModal({
         <div className="modal-scroll-region detail-scrollbar min-h-0 p-5 sm:p-8 space-y-6 overflow-y-auto">
           
           {/* Club responsibilities */}
-          <div>            <div className="rounded-2xl border border-white/10 bg-gradient-to-br from-slate-950/70 to-slate-900/45 p-4 shadow-[0_16px_36px_rgba(0,0,0,0.18)]">
+          <div>            <div className="vovinam-depth-card rounded-2xl border border-white/10 bg-gradient-to-br from-slate-950/70 to-slate-900/45 p-4 shadow-[0_16px_36px_rgba(0,0,0,0.18)]">
               <div className="flex items-center gap-3 border-b border-white/10 pb-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#FFF200]/25 bg-[#FFF200]/10 text-[#FFF200] shadow-[0_8px_20px_rgba(255,242,0,0.08)]">
                   <MapPin className="h-5 w-5" />
@@ -260,18 +260,23 @@ export default function CoachDetailModal({
               {responsibleClubs.length > 0 ? (
                 <div className="mt-3 space-y-2">
                   {responsibleClubs.map(({ club, role }) => (
-                    <button
+                    <div
                       key={club.id}
-                      type="button"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onSelectClub?.(club);
+                      role={onSelectClub ? 'button' : undefined}
+                      tabIndex={onSelectClub ? 0 : undefined}
+                      title={onSelectClub ? `Xem chi tiết ${club.name}` : undefined}
+                      onClick={() => {
+                        if (!onSelectClub) return;
+                        onClose();
+                        onSelectClub(club);
                       }}
-                      aria-label={`Xem chi tiết ${club.name}`}
-                      aria-haspopup="dialog"
-                      title={`Mở hồ sơ ${club.name}`}
-                      className={`relative z-10 flex w-full min-w-0 cursor-pointer touch-manipulation select-none items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-[border-color,background-color,box-shadow,filter] duration-150 hover:border-white/60 hover:brightness-110 hover:shadow-lg active:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFF200] ${
+                      onKeyDown={event => {
+                        if (!onSelectClub || (event.key !== 'Enter' && event.key !== ' ')) return;
+                        event.preventDefault();
+                        onClose();
+                        onSelectClub(club);
+                      }}
+                      className={`flex min-w-0 items-center gap-2.5 rounded-xl border px-3 py-2.5 transition-all ${onSelectClub ? 'cursor-pointer hover:scale-[1.01] hover:border-[#FFF200]/55' : ''} ${
                       role === 'Chính'
                         ? 'border-[#FFF200]/35 bg-gradient-to-r from-[#FFF200]/14 to-white/[0.035]'
                         : 'border-sky-400/20 bg-gradient-to-r from-sky-400/10 to-white/[0.025]'
@@ -285,7 +290,7 @@ export default function CoachDetailModal({
                       }`}>
                         {role}
                       </span>
-                    </button>
+                    </div>
                   ))}
                 </div>
               ) : (

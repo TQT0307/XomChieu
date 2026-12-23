@@ -11,6 +11,7 @@ interface MemberDetailModalProps {
   clubs: Club[];
   onClose: () => void;
   onSelectAchievement?: (achievement: Achievement) => void;
+  onSelectClub?: (club: Club) => void;
 }
 
 export default function MemberDetailModal({
@@ -18,7 +19,8 @@ export default function MemberDetailModal({
   achievements,
   clubs,
   onClose,
-  onSelectAchievement
+  onSelectAchievement,
+  onSelectClub
 }: MemberDetailModalProps) {
   const [isPhotoViewerOpen, setIsPhotoViewerOpen] = useState(false);
   useModalScrollLock(Boolean(member), onClose);
@@ -26,7 +28,8 @@ export default function MemberDetailModal({
   if (!member) return null;
 
   // Resolve Club Name
-  const clubName = clubs.find(c => c.id === member.clubId)?.name || 'Chưa xác định';
+  const memberClub = clubs.find(c => c.id === member.clubId);
+  const clubName = memberClub?.name || 'Chưa xác định';
   const memberBeltDetails = parseBeltRank(member.rank);
   const memberBeltRingClass = memberBeltDetails.beltColor === 'blue' ? 'border-[#0054A6]' :
     memberBeltDetails.beltColor === 'yellow' ? 'border-[#FFF200]' :
@@ -211,7 +214,19 @@ export default function MemberDetailModal({
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-400 block font-bold">Võ đường / Câu lạc bộ:</span>
-                  <strong className="text-slate-200 font-black text-sm">{clubName}</strong>
+                  {memberClub && onSelectClub ? (
+                    <button
+                      type="button"
+                      onClick={() => { onClose(); onSelectClub(memberClub); }}
+                      className="group inline-flex items-center gap-1 rounded text-left text-sm font-black text-slate-200 transition hover:text-[#FFF200] focus:outline-none focus:ring-2 focus:ring-[#FFF200]/70"
+                      title={`Xem chi tiết ${clubName}`}
+                    >
+                      <span>{clubName}</span>
+                      <span className="text-[10px] text-[#FFF200] opacity-0 transition group-hover:opacity-100">Xem CLB →</span>
+                    </button>
+                  ) : (
+                    <strong className="text-slate-200 font-black text-sm">{clubName}</strong>
+                  )}
                 </div>
               </div>
             </div>

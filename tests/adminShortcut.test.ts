@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs';
 import {
   ADMIN_SHORTCUT_MAX_GAP_MS,
   advanceAdminShortcut,
@@ -30,3 +31,14 @@ test('an expired click sequence restarts from one', () => {
   assert.equal(result.state.count, 1);
 });
 
+
+test('logo reload is delayed and cancelled during the five-click shortcut', () => {
+  const header = fs.readFileSync(
+    new URL('../src/components/Header.tsx', import.meta.url),
+    'utf8'
+  );
+  const logoHandler = header.slice(header.indexOf('const handleLogoClick'), header.indexOf('const navSections'));
+  assert.match(logoHandler, /clearTimeout\(logoReloadTimerRef\.current\)/);
+  assert.match(logoHandler, /setTimeout\([\s\S]*window\.location\.assign[\s\S]*ADMIN_SHORTCUT_MAX_GAP_MS/);
+  assert.ok(logoHandler.indexOf('shortcut.shouldOpenAdmin') < logoHandler.indexOf('window.location.assign'));
+});

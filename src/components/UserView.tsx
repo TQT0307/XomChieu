@@ -1,10 +1,10 @@
 import React, { lazy, Suspense, useMemo, useState, useEffect } from 'react';
-import {
-  ChevronLeft, ChevronRight, Award, Calendar, MapPin, Play,
+import { 
+  ChevronLeft, ChevronRight, Award, Calendar, MapPin, Play, 
   User, CheckCircle, ShieldCheck, Mail, Phone, Clock, Swords, ExternalLink,
-  Info, Newspaper
+  Info, Newspaper, GraduationCap
 } from 'lucide-react';
-import {
+import { 
   Category, Article, Member, Coach, Achievement, Tournament, Club, Highlight, WebConfig, compareTournamentsByStatus, getBeltStyle, getNormalizedTournamentStatus, parseBeltRank
 } from '../types';
 import PersonAvatar from './PersonAvatar';
@@ -22,9 +22,8 @@ import {
   getLatestNewsExpiryMs,
   isArticleInLatestNews
 } from '../utils/latestNews';
-import { matchesSmartSearch, matchesSmartSearchExactly } from '../utils/smartSearch';
-import { buildTournamentSearchOptions } from '../utils/tournamentSearchOptions';
-import { getHighlightMediaCounts } from '../../shared/highlightMedia';
+import { matchesSmartSearch } from '../utils/smartSearch';
+import { buildTournamentSearchOptions, getHighlightGroup, getTournamentGroup, matchesSelectedTournament } from '../utils/tournamentSearchOptions';
 
 const MemberDetailModal = lazy(() => import('./MemberDetailModal'));
 const TrainingRegistrationModal = lazy(() => import('./TrainingRegistrationModal'));
@@ -116,6 +115,19 @@ const normalizeSocialUrl = (platform: SocialPlatform, value?: string) => {
   };
   return `${platformBases[platform]}${cleanValue}`;
 };
+
+const TRAINING_COURSES = [
+  {
+    id: 'fundamentals' as const,
+    name: 'Kỹ thuật căn bản',
+    description: 'Xây nền tảng tấn, quyền và các kỹ thuật Vovinam.'
+  },
+  {
+    id: 'self-defense-competition' as const,
+    name: 'Tự vệ – thi đấu đối kháng',
+    description: 'Rèn phản xạ tự vệ và kỹ năng thi đấu đối kháng.'
+  }
+];
 
 interface UserViewProps {
   categories: Category[];
@@ -238,10 +250,9 @@ export default function UserView({
   // Decode the next slide before it becomes visible so transitions do not wait
   // for image loading on slower connections.
   useEffect(() => {
-    if (banners.length < 2 || document.hidden) return;
+    if (banners.length < 2) return;
     const nextIndex = (safeCurrentBanner + 1) % banners.length;
     const preloadImage = new Image();
-    preloadImage.decoding = 'async';
     preloadImage.src = resolveBannerImage(banners[nextIndex]?.image);
   }, [safeCurrentBanner, banners]);
 
@@ -301,10 +312,9 @@ export default function UserView({
 
         setActiveNavSection(visibleSectionId);
 
-        // Keep only the initial top-of-page URL clean. As soon as the visitor
-        // starts scrolling, expose the currently viewed section in the URL.
-        if (!window.location.hash && window.scrollY <= 1) return;
-
+        // Scrolling must keep the shareable URL and highlighted menu item in
+        // sync. replaceState avoids filling browser history on every scroll;
+        // explicit menu clicks still use pushState in Header.tsx.
         const nextHash = `#${visibleSectionId}`;
         if (window.location.hash !== nextHash) {
           window.history.replaceState(
@@ -312,7 +322,7 @@ export default function UserView({
             '',
             nextHash
           );
-          window.dispatchEvent(new CustomEvent('vovinam:section-view', { detail: { path: nextHash } }));
+          window.dispatchEvent(new Event('vovinam:section-view'));
         }
       });
     };
@@ -326,33 +336,10 @@ export default function UserView({
   }, [setActiveNavSection]);
 
   useEffect(() => {
-    if (banners.length < 2) return;
-
-    const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let timer: number | undefined;
-
-    const stopCarousel = () => {
-      if (timer !== undefined) window.clearInterval(timer);
-      timer = undefined;
-    };
-    const startCarousel = () => {
-      stopCarousel();
-      if (document.hidden || reducedMotionQuery.matches) return;
-      timer = window.setInterval(() => {
-        setCurrentBanner((prev) => (prev + 1) % banners.length);
-      }, 3500);
-    };
-
-    const handleMotionPreference = () => startCarousel();
-    startCarousel();
-    document.addEventListener('visibilitychange', startCarousel);
-    reducedMotionQuery.addEventListener?.('change', handleMotionPreference);
-
-    return () => {
-      stopCarousel();
-      document.removeEventListener('visibilitychange', startCarousel);
-      reducedMotionQuery.removeEventListener?.('change', handleMotionPreference);
-    };
+    const timer = setInterval(() => {
+      setCurrentBanner((prev) => (prev + 1) % banners.length);
+    }, 3500);
+    return () => clearInterval(timer);
   }, [banners.length]);
 
   const nextBanner = () => {
@@ -445,9 +432,10 @@ export default function UserView({
     const timer = window.setInterval(() => setLatestNewsClock(Date.now()), 60 * 1000);
     return () => window.clearInterval(timer);
   }, []);
-
+  
   const [searchCoachQuery, setSearchCoachQuery] = useState<string>('');
   const [searchMemberQuery, setSearchMemberQuery] = useState<string>('');
+  const [activeTrainingCourse, setActiveTrainingCourse] = useState<'fundamentals' | 'self-defense-competition'>('fundamentals');
   const clubById = useMemo(
     () => new Map(clubs.map(item => [item.id, item])),
     [clubs]
@@ -535,7 +523,7 @@ export default function UserView({
         ? orderDifference
         : a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' });
     }), [achievementsByPersonId, clubById, members, searchMemberQuery]);
-
+  
   const [tournamentStatusFilter, setTournamentStatusFilter] = useState<string>('all');
   const visibleTournaments = useMemo(() => tournaments
     .filter(t => {
@@ -547,6 +535,8 @@ export default function UserView({
   // Filter state for achievements section
   const [searchAchievementQuery, setSearchAchievementQuery] = useState<string>('');
   const [searchHighlightQuery, setSearchHighlightQuery] = useState<string>('');
+  const [selectedHighlightTournament, setSelectedHighlightTournament] = useState<string | null>(null);
+  const [selectedAchievementTournament, setSelectedAchievementTournament] = useState<string | null>(null);
   const [showAllCoaches, setShowAllCoaches] = useState<boolean>(false);
   const [showAllMembers, setShowAllMembers] = useState<boolean>(false);
 
@@ -568,32 +558,10 @@ export default function UserView({
     return ach.image || 'https://images.unsplash.com/photo-1578269174936-2709b5a8c0e6?auto=format&fit=crop&w=1200&q=80';
   };
 
-  const achievementTournamentNames = useMemo(() => achievements.flatMap(achievement => {
-    const tournament = achievement.tournamentId
-      ? tournamentById.get(achievement.tournamentId)
-      : undefined;
-    return [achievement.tournamentName, tournament?.name]
-      .filter((name): name is string => Boolean(name?.trim()));
-  }), [achievements, tournamentById]);
-
-  const exactAchievementTournamentQuery = useMemo(
-    () => achievementTournamentNames.some(name =>
-      matchesSmartSearchExactly(searchAchievementQuery, name)
-    ) ? searchAchievementQuery : '',
-    [achievementTournamentNames, searchAchievementQuery]
-  );
-
   const visibleAchievements = useMemo(() => achievements.filter(a => {
     if (a.status === false) return false;
+    if (selectedAchievementTournament !== null) return matchesSelectedTournament(a, tournamentById, selectedAchievementTournament);
     const tournament = a.tournamentId ? tournamentById.get(a.tournamentId) : undefined;
-    const linkedTournamentNames = [a.tournamentName, tournament?.name]
-      .filter((name): name is string => Boolean(name?.trim()));
-    if (
-      exactAchievementTournamentQuery &&
-      !matchesSmartSearchExactly(exactAchievementTournamentQuery, linkedTournamentNames)
-    ) {
-      return false;
-    }
     const linkedPeople = (a.memberIds || []).flatMap(id => {
       const member = memberById.get(id);
       const coach = coachById.get(id);
@@ -624,13 +592,14 @@ export default function UserView({
   }), [
     achievements,
     coachById,
-    exactAchievementTournamentQuery,
     memberById,
     searchAchievementQuery,
+    selectedAchievementTournament,
     tournamentById
   ]);
   const visibleHighlights = useMemo(() => highlights.filter(h => {
     if (h.status === false) return false;
+    if (selectedHighlightTournament !== null) return matchesSelectedTournament(h, tournamentById, selectedHighlightTournament);
     const tournament = h.tournamentId ? tournamentById.get(h.tournamentId) : undefined;
     return matchesSmartSearch(
       searchHighlightQuery,
@@ -638,7 +607,6 @@ export default function UserView({
       h.title,
       h.athleteName,
       h.mediaType,
-      h.contentType,
       h.tournamentId,
       h.tournamentName,
       tournament?.name,
@@ -646,8 +614,16 @@ export default function UserView({
       tournament?.location,
       h.mediaNotes
     );
-  }), [highlights, searchHighlightQuery, tournamentById]);
-  const visibleClubs = clubs;
+  }), [highlights, searchHighlightQuery, selectedHighlightTournament, tournamentById]);
+  const visibleClubs = useMemo(
+    () => clubs.filter(club => {
+      const course = club.trainingCourse === 'self-defense-competition'
+        ? 'self-defense-competition'
+        : 'fundamentals';
+      return course === activeTrainingCourse;
+    }),
+    [activeTrainingCourse, clubs]
+  );
   const highlightSearchOptions = useMemo(
     () => buildTournamentSearchOptions(
       highlights,
@@ -701,15 +677,15 @@ export default function UserView({
 
   return (
     <div className="vovinam-dimensional-ui bg-[#f8fafc] min-h-screen text-slate-800 font-sans selection:bg-[#0054A6]/20" id="vovinam-user-root">
-
+      
       {/* Dynamic Background Pattern */}
       <div className="absolute inset-0 bg-[linear-gradient(to_right,#e2e8f0_1px,transparent_1px),linear-gradient(to_bottom,#e2e8f0_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)] pointer-events-none z-0"></div>
 
       {/* Vovinam Watermark Background Logo */}
       <div className="fixed inset-0 flex items-center justify-center opacity-[0.09] pointer-events-none z-0 select-none overflow-hidden">
-        <img
-          src={webConfig.logo || "/logo-sharp.png"}
-          alt="Vovinam Watermark Logo"
+        <img 
+          src={webConfig.logo || "/logo-sharp.png"} 
+          alt="Vovinam Watermark Logo" 
           className="w-[85vw] max-w-[550px] aspect-square object-cover rounded-full scale-[1.08] [clip-path:circle(49%_at_50%_50%)] animate-[spin_120s_linear_infinite] saturate-125 contrast-110"
           loading="lazy"
           decoding="async"
@@ -726,9 +702,9 @@ export default function UserView({
       >
         {/* Carousel slide track */}
         <div key={banners[safeCurrentBanner]?.id || safeCurrentBanner} className="vovinam-banner-slide absolute inset-0">
-          <img
-            src={resolveBannerImage(banners[safeCurrentBanner]?.image)}
-            alt="Vovinam Slide"
+          <img 
+            src={resolveBannerImage(banners[safeCurrentBanner]?.image)} 
+            alt="Vovinam Slide" 
             className="vovinam-banner-image w-full h-full object-cover opacity-100"
             style={{ objectPosition: getBannerObjectPosition(banners[safeCurrentBanner]?.position), transform: `scale(${Math.min(180, Math.max(100, banners[safeCurrentBanner]?.zoom || 100)) / 100})` }}
             loading="eager"
@@ -795,7 +771,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
       {/* 2. BANNER NẰM TRÊN PHẦN GIỚI THIỆU CLB */}
       <section className="relative -mt-6 max-w-6xl mx-auto px-4 sm:px-6 z-25 scroll-mt-32" id="section-about">
         <div className="bg-white rounded-[2rem] p-8 sm:p-12 shadow-2xl border border-slate-200/80 bg-gradient-to-b from-white to-slate-50 relative overflow-hidden">
-
+          
           {/* Absolute corner designs for premium feel */}
           <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-br from-blue-50 to-transparent rounded-bl-full pointer-events-none"></div>
           <div className="absolute bottom-0 left-0 w-40 h-40 bg-gradient-to-tr from-yellow-50/50 to-transparent rounded-tr-full pointer-events-none"></div>
@@ -811,7 +787,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                 </h2>
                 <div className="w-20 h-1.5 bg-gradient-to-r from-[#0054A6] to-[#FFF200] rounded-full mt-3"></div>
               </div>
-
+              
               <div className="text-xs sm:text-sm text-slate-600 leading-relaxed font-sans space-y-4">
                 <p className="border-l-4 border-[#0054A6] pl-4 italic">
                   Được thành lập với tôn chỉ truyền thụ võ thuật và võ đạo Việt Nam, Câu lạc bộ Vovinam Xóm Chiếu là điểm đến rèn luyện sức khỏe, kỷ luật bản thân, và tinh thần tương thân tương ái tuyệt vời của các môn sinh tại Xóm Chiếu.
@@ -820,7 +796,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                   Tại đây, môn sinh không chỉ được trang bị kỹ năng phòng vệ thực chiến, hệ thống đòn chân tấn công danh tiếng, mà còn được nuôi dưỡng tinh thần dũng cảm, tự tôn dân tộc và lối sống lành mạnh, có ích cho xã hội.
                 </p>
               </div>
-
+              
               {/* Highlight metrics */}
               <div className="grid grid-cols-3 gap-4 pt-6 border-t border-slate-200/80">
                 <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-100 text-center hover:scale-105 transition-transform duration-300">
@@ -828,7 +804,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                   <p className="text-[9px] text-slate-400 uppercase font-black tracking-wider">Năm hoạt động</p>
                 </div>
                 <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-100 text-center hover:scale-105 transition-transform duration-300">
-                  <p className="text-2xl sm:text-3xl font-black text-emerald-600 font-display">300+</p>
+                  <p className="text-2xl sm:text-3xl font-black text-emerald-600 font-display">500+</p>
                   <p className="text-[9px] text-slate-400 uppercase font-black tracking-wider">Võ sinh học tập</p>
                 </div>
                 <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-100 text-center hover:scale-105 transition-transform duration-300">
@@ -845,12 +821,12 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
               <div className="absolute -right-6 -bottom-6 opacity-5 group-hover:scale-110 transition-transform duration-500">
                 <Swords className="w-48 h-48" />
               </div>
-
+              
               <h3 className="text-lg font-black text-[#FFF200] uppercase italic tracking-tight mb-4 font-display flex items-center gap-2 flex-shrink-0">
                 <ShieldCheck className="w-5 h-5 text-[#FFF200]" />
                 10 Điều Tâm Niệm Vovinam
               </h3>
-
+              
               <div className="overflow-y-auto pr-1 flex-1 space-y-3 text-xs relative z-10 scrollbar-thin scrollbar-thumb-amber-400/50 scrollbar-track-transparent">
                 <ul className="space-y-3 text-blue-50 font-medium leading-relaxed">
                   <li className="flex gap-2 items-start">
@@ -939,12 +915,12 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         <div className="absolute top-1/4 left-10 w-72 h-72 bg-blue-500/5 rounded-full blur-3xl pointer-events-none"></div>
         <div className="absolute bottom-10 right-10 w-96 h-96 bg-yellow-500/5 rounded-full blur-3xl pointer-events-none"></div>
 
-        <div className="vovinam-chapter-heading text-center max-w-2xl mx-auto mb-12 relative z-10">
+        <div className="text-center max-w-2xl mx-auto mb-12 relative z-10">
           <span className="text-[#0054A6] text-[10px] font-black uppercase tracking-widest bg-blue-50 px-4 py-1.5 rounded-full border border-blue-100 shadow-sm inline-block">
-            Hành trình Câu lạc bộ
+            Báo chí & Tin tức võ phái
           </span>
           <h2 className="text-3xl sm:text-4xl font-black text-slate-800 uppercase italic mt-3 tracking-tight font-display">
-            Tin tức & Chuyên mục Câu lạc bộ
+            Tin tức & Chuyên mục võ đường
           </h2>
           <div className="w-12 h-1 bg-[#0054A6] mx-auto mt-3 rounded-full"></div>
           <p className="text-xs text-slate-500 mt-3 max-w-lg mx-auto leading-relaxed">
@@ -1176,7 +1152,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                                 <h3 className="font-bold text-slate-800 text-sm sm:text-base leading-snug uppercase tracking-tight group-hover/card:text-[#0054A6] transition-colors mt-2.5 mb-2 line-clamp-2 font-display">
                                   {article.title}
                                 </h3>
-
+                                
                                 <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed font-sans whitespace-pre-wrap break-words [tab-size:4]">
                                   {articleContentToPlainText(article.content)}
                                 </p>
@@ -1213,17 +1189,17 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
       {/* 4. GIẢI ĐẤU (Tournaments) */}
       <section className="py-16 sm:py-20 bg-gradient-to-b from-[#f1f5f9] to-white relative scroll-mt-32" id="section-tournaments">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 relative z-10">
-
-          <div className="vovinam-chapter-heading text-center max-w-2xl mx-auto mb-10">
+          
+          <div className="text-center max-w-2xl mx-auto mb-10">
             <span className="text-[#0054A6] text-[10px] font-black uppercase tracking-widest bg-white px-4 py-1.5 rounded-full border border-slate-200 shadow-sm inline-block">
-              Lịch trình thi đấu
+              Lịch trình thi đấu & Võ nghiệp
             </span>
             <h2 className="text-3xl sm:text-4xl font-black text-slate-800 uppercase italic mt-3 tracking-tight font-display">
               giải đấu & sự kiện Vovinam
             </h2>
             <div className="w-12 h-1 bg-[#0054A6] mx-auto mt-3 rounded-full"></div>
             <p className="text-xs text-slate-500 mt-3 leading-relaxed">
-              Nơi ghi nhận các sự kiện thi đấu võ thuật, đối kháng, thi lên đai của CLB Vovinam Xóm Chiếu.
+              Nơi ghi nhận các sự kiện thi tài võ thuật, đối kháng, diễn võ nâng đai cấp của võ đường Vovinam Xóm Chiếu.
             </p>
           </div>
 
@@ -1245,7 +1221,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
               } else {
                 activeClasses = `${tab.color} border shadow-sm`;
               }
-
+              
               // Count matching tournaments
               const count = tournaments.filter(t => {
                 const norm = getNormalizedTournamentStatus(t.status);
@@ -1273,7 +1249,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
               <span className="text-4xl block mb-3">🏆</span>
               <h3 className="text-sm font-black text-slate-800 uppercase tracking-tight mb-1 font-display">Không có giải đấu</h3>
               <p className="text-xs text-slate-500 leading-relaxed font-sans">
-                Hiện tại không có giải đấu nào thuộc trạng thái này được lưu hành trong sự kiện.
+                Hiện tại không có giải đấu nào thuộc trạng thái này được lưu hành trong võ nghiệp.
               </p>
             </div>
           ) : (
@@ -1286,16 +1262,16 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                   <ChevronRight className="w-5 h-5 text-slate-700" />
                 </button>
               </>)}
-              <div ref={(el) => { rowScrollRefs.current['TOURNAMENTS'] = el; }} className="flex gap-5 lg:gap-6 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory px-1 pb-5">
+              <div ref={(el) => (rowScrollRefs.current['TOURNAMENTS'] = el)} className="flex gap-5 lg:gap-6 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory px-1 pb-5">
               {visibleTournaments.map((t) => (
-                <div
+                <div 
                   key={t.id}
                   onClick={() => onSelectTournament(t)}
                   className="w-[88%] sm:w-[calc((100%_-_1.5rem)/2)] lg:w-[calc((100%_-_3rem)/3)] shrink-0 snap-start bg-white rounded-[2rem] overflow-hidden border border-slate-100 shadow-md hover:shadow-2xl cursor-pointer group transition-all duration-300 transform hover:-translate-y-1 flex flex-col hover:border-[#0054A6]/20"
                 >
                   <div className="relative h-52 overflow-hidden bg-slate-900">
-                    <img
-                      src={t.image || 'https://images.unsplash.com/photo-1517649763962-0c623066013b?auto=format&fit=crop&w=800&q=80'}
+                    <img 
+                      src={t.image || 'https://images.unsplash.com/photo-1517649763962-0c623066013b?auto=format&fit=crop&w=800&q=80'} 
                       alt={t.name}
                       className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110 opacity-90 group-hover:opacity-100"
                       loading="lazy"
@@ -1303,11 +1279,11 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                       referrerPolicy="no-referrer"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent"></div>
-
+                    
                     {/* Status Indicator Badge with custom colors */}
                     <span className={`absolute top-4 right-4 text-[9px] font-black uppercase tracking-wider px-3.5 py-1.5 rounded-xl shadow-lg text-white ${
                       getNormalizedTournamentStatus(t.status) === 'đang diễn ra' ? 'bg-gradient-to-r from-emerald-600 to-green-500 shadow-emerald-950/20' :
-                      getNormalizedTournamentStatus(t.status) === 'sắp diễn ra' ? 'bg-gradient-to-r from-amber-500 to-yellow-500 shadow-amber-950/20' :
+                      getNormalizedTournamentStatus(t.status) === 'sắp diễn ra' ? 'bg-gradient-to-r from-amber-500 to-yellow-500 shadow-amber-950/20' : 
                       'bg-gradient-to-r from-rose-600 to-red-500 shadow-rose-950/20'
                     }`}>
                       {getNormalizedTournamentStatus(t.status)}
@@ -1352,16 +1328,16 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         {/* Soft background decor to avoid monotony */}
         <div className="absolute top-1/3 right-12 w-64 h-64 bg-yellow-500/5 rounded-full blur-3xl pointer-events-none"></div>
 
-        <div className="vovinam-chapter-heading text-center max-w-2xl mx-auto mb-10 relative z-10">
+        <div className="text-center max-w-2xl mx-auto mb-10 relative z-10">
           <span className="text-[#0054A6] text-[10px] font-black uppercase tracking-widest bg-blue-50 px-4 py-1.5 rounded-full border border-blue-100 shadow-sm inline-block">
-            Video & ảnh CLB
+            Khoảnh khắc thi đấu
           </span>
           <h2 className="text-3xl sm:text-4xl font-black text-slate-800 uppercase italic mt-3 tracking-tight font-display">
-            Khoảnh khắc Vovinam
+            Highlights trận đấu
           </h2>
           <div className="w-12 h-1 bg-[#0054A6] mx-auto mt-3 rounded-full"></div>
           <p className="text-xs text-slate-500 mt-3 max-w-lg mx-auto leading-relaxed">
-            Từ những trận đấu kịch tính đến ảnh và clip tập luyện hằng ngày của Vovinam Xóm Chiếu.
+            Tuyển tập những khoảnh khắc biểu diễn quyền thuật kịch tính, những đòn chân tấn công và bài quyền binh khí thượng thừa.
           </p>
         </div>
 
@@ -1369,8 +1345,9 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         <div className="max-w-xl mx-auto mb-8 relative z-10 px-4 sm:px-0">
           <SmartSearchInput
             value={searchHighlightQuery}
-            onChange={setSearchHighlightQuery}
-            options={highlightSearchOptions}
+            onChange={value => { setSearchHighlightQuery(value); setSelectedHighlightTournament(null); }}
+            onSelectOption={option => { setSearchHighlightQuery(option.value); setSelectedHighlightTournament(option.value); }}
+            options={highlightSearchOptions.map(option => ({ ...option, group: getHighlightGroup(option.label) }))}
             placeholder="Tìm thông minh: tên VĐV, tên giải, năm, tiêu đề, ghi chú..."
             ariaLabel="Tìm kiếm thông minh trong Highlights"
             resultCount={visibleHighlights.length}
@@ -1393,53 +1370,29 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
               <ChevronRight className="w-5 h-5 text-slate-700" />
             </button>
           </>)}
-          <div ref={(el) => { rowScrollRefs.current['HIGHLIGHTS'] = el; }} className="flex gap-5 lg:gap-6 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory px-1 pb-5">
-          {visibleHighlights.map((hl) => {
-            const mediaCounts = getHighlightMediaCounts(hl.mediaUrls || []);
-            const hasVideo = mediaCounts.videos > 0 || hl.mediaType === 'video';
-            return (
-            <div
+          <div ref={(el) => (rowScrollRefs.current['HIGHLIGHTS'] = el)} className="flex gap-5 lg:gap-6 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory px-1 pb-5">
+          {visibleHighlights.map((hl) => (
+            <div 
               key={hl.id}
               onClick={() => onSelectHighlight(hl)}
               className="w-[88%] sm:w-[calc((100%_-_1.5rem)/2)] lg:w-[calc((100%_-_3rem)/3)] shrink-0 snap-start bg-slate-900 text-white rounded-[2rem] p-4 border border-slate-700 cursor-pointer group hover:border-[#FFF200] transition-all duration-300 flex flex-col justify-between h-[310px] hover:shadow-xl hover:shadow-yellow-500/10 hover:-translate-y-1"
             >
               {/* Thumbnail Container */}
-             <div className="relative h-48 rounded-2xl overflow-hidden bg-slate-800 shadow-inner">
-  <span className={`absolute left-3 top-3 z-10 rounded-full px-2.5 py-1 text-[9px] font-black uppercase tracking-wide shadow-lg ${
-    hl.contentType === 'tập luyện'
-      ? 'bg-emerald-500 text-white'
-      : hl.contentType === 'thăng cấp đai'
-        ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950'
-        : hl.contentType === 'sự kiện'
-          ? 'bg-blue-600 text-white'
-          : hl.contentType === 'giải trí'
-            ? 'bg-purple-600 text-white'
-            : 'bg-[#FFF200] text-slate-950'
-  }`}>
-    {hl.contentType === 'tập luyện'
-      ? 'Tập luyện hằng ngày'
-      : hl.contentType === 'thăng cấp đai'
-        ? 'Thi thăng cấp đai'
-        : hl.contentType === 'sự kiện'
-          ? 'Sự kiện Vovinam'
-          : hl.contentType === 'giải trí'
-            ? 'Giải trí'
-            : 'Highlight thi đấu'}
-  </span>
-  <img
-    src={hl.thumbnail}
-    alt={hl.title}
-    className="w-full h-full object-cover transition-all duration-700 group-hover:scale-105 brightness-105 saturate-110 group-hover:brightness-110"
-    loading="lazy"
-    decoding="async"
-    referrerPolicy="no-referrer"
-  />
-
+              <div className="relative h-48 rounded-2xl overflow-hidden bg-slate-800 shadow-inner">
+                <img 
+                  src={hl.thumbnail} 
+                  alt={hl.title} 
+                  className="w-full h-full object-cover transition-all duration-700 group-hover:scale-105 brightness-105 saturate-110 group-hover:brightness-110"
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                />
+                
                 {/* Video overlay is kept light so the thumbnail remains clear. */}
                 <div className={`absolute inset-0 flex items-center justify-center transition-colors ${
-                  hasVideo ? 'bg-slate-950/20 group-hover:bg-transparent' : 'bg-transparent'
+                  hl.mediaType === 'video' ? 'bg-slate-950/20 group-hover:bg-transparent' : 'bg-transparent'
                 }`}>
-                  {hasVideo && (
+                  {hl.mediaType === 'video' && (
                     <div className="w-14 h-14 bg-gradient-to-br from-[#FFF200] to-yellow-400 text-slate-900 rounded-full flex items-center justify-center pl-1 shadow-xl transform group-hover:scale-110 transition-transform">
                       <Play className="w-6 h-6 text-slate-950 fill-current" />
                     </div>
@@ -1461,15 +1414,13 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                     <p className="mt-2 text-[10px] text-slate-400 truncate">🏆 {hl.tournamentName}</p>
                   )}
                 </div>
-
+                
                 <div className="text-right text-[10px] text-[#FFF200] font-black uppercase tracking-wider pt-3 border-t border-slate-900 mt-2 flex items-center justify-between">
                   <span>Xem Chi Tiết &gt;</span>
-                  <span className="text-slate-400">{mediaCounts.images} ảnh · {mediaCounts.videos} clip</span>
                 </div>
               </div>
             </div>
-          );
-          })}
+          ))}
           </div>
         </div>
       </section>
@@ -1482,17 +1433,17 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[120px] pointer-events-none"></div>
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 relative z-10">
-
-          <div className="vovinam-chapter-heading text-center max-w-2xl mx-auto mb-10">
+          
+          <div className="text-center max-w-2xl mx-auto mb-10">
             <span className="text-[#FFF200] text-[10px] font-black uppercase tracking-widest bg-slate-900 px-4 py-1.5 rounded-full border border-slate-800 shadow-xl inline-block">
               Vinh danh thành tích
             </span>
             <h2 className="text-3xl sm:text-4xl font-black text-white uppercase italic mt-3 tracking-tight font-display">
-              Thành quả của những sự nỗ lực và cố gắng
+              Thành tích xuất sắc & Huy chương đạt được
             </h2>
             <div className="w-12 h-1 bg-[#FFF200] mx-auto mt-3 rounded-full"></div>
             <p className="text-xs text-slate-400 mt-3 leading-relaxed">
-              Trải qua hàng giờ, hàng tháng để kiên trì ép cân, tập luyện cường độ cao và nhiều, dù kết quả là gì, huy chương gì thì đều xứng đáng.
+              Sắt son một lòng Võ Đạo Việt Nam, nỗ lực miệt mài gặt hái quả ngọt tại các giải đấu lớn toàn quốc và khu vực.
             </p>
           </div>
 
@@ -1500,8 +1451,9 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
           <div className="bg-slate-900/80 border border-slate-800 p-3 sm:p-4 rounded-2xl shadow-xl mb-8 max-w-2xl mx-auto backdrop-blur-md relative z-20">
             <SmartSearchInput
               value={searchAchievementQuery}
-              onChange={setSearchAchievementQuery}
-              options={achievementSearchOptions}
+              onChange={value => { setSearchAchievementQuery(value); setSelectedAchievementTournament(null); }}
+              onSelectOption={option => { setSearchAchievementQuery(option.value); setSelectedAchievementTournament(option.value); }}
+              options={achievementSearchOptions.map(option => ({ ...option, group: getTournamentGroup(option.label) }))}
               placeholder="Nhập điều bạn nhớ: 2026, tên VĐV, huy chương, tên giải..."
               ariaLabel="Tìm kiếm thông minh trong thành tích"
               resultCount={visibleAchievements.length}
@@ -1515,7 +1467,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
             <div className="text-center py-12 bg-slate-900/30 rounded-[2rem] border border-slate-800 max-w-xl mx-auto">
               <span className="text-4xl">🔍</span>
               <p className="text-sm font-bold text-slate-400 mt-3">Không tìm thấy thành tích nào phù hợp với bộ lọc!</p>
-              <button
+              <button 
                 onClick={() => setSearchAchievementQuery('')}
                 className="mt-4 text-xs font-black text-[#FFF200] uppercase tracking-wider border border-[#FFF200]/30 px-4 py-2 rounded-xl hover:bg-white/5 transition-all cursor-pointer"
               >
@@ -1551,16 +1503,16 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                 className="achievements-carousel-grid grid grid-rows-2 grid-flow-col auto-cols-[88%] sm:auto-cols-[calc((100%_-_1.5rem)/2)] lg:auto-cols-[calc((100%_-_3rem)/3)] gap-5 lg:gap-6 overflow-x-auto overscroll-x-contain snap-x snap-mandatory scroll-smooth pb-3 no-scrollbar"
               >
               {visibleAchievements.map((ach) => (
-                <div
+                <div 
                   key={ach.id}
                   onClick={() => onSelectAchievement(ach)}
                   className="achievement-card snap-start bg-slate-900/60 backdrop-blur-md rounded-[2rem] p-5 border border-slate-800/80 flex items-center gap-5 hover:border-[#FFF200] hover:shadow-2xl hover:shadow-yellow-500/10 hover:-translate-y-1 transform cursor-pointer transition-all duration-300 group min-w-0 overflow-hidden"
                 >
                   {/* Athlete Photo with Medal Badge Overlay */}
                   <div className="relative w-20 h-20 rounded-2xl overflow-hidden flex-shrink-0 border border-[#FFF200]/20 group-hover:border-[#FFF200] transition-colors bg-slate-800">
-                    <img
-                      src={getMemberPhotoForAchievement(ach)}
-                      alt={ach.athleteName || 'Môn sinh'}
+                    <img 
+                      src={getMemberPhotoForAchievement(ach)} 
+                      alt={ach.athleteName || 'Môn sinh'} 
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
                       loading="lazy"
                       decoding="async"
@@ -1571,7 +1523,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                       {ach.medalType === 'Vàng' ? '🥇' : ach.medalType === 'Bạc' ? '🥈' : ach.medalType === 'Đồng' ? '🥉' : '🏆'}
                     </div>
                   </div>
-
+                  
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] bg-[#0054A6] text-[#FFF200] font-black px-2.5 py-1 rounded-lg uppercase tracking-wider border border-[#FFF200]/20 flex items-center gap-1">
@@ -1617,12 +1569,12 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         {/* Soft background glow */}
         <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-80 h-80 bg-blue-500/5 rounded-full blur-3xl pointer-events-none"></div>
 
-        <div className="vovinam-chapter-heading text-center max-w-2xl mx-auto mb-10 relative z-10">
+        <div className="text-center max-w-2xl mx-auto mb-10 relative z-10">
           <span className="text-[#0054A6] text-[10px] font-black uppercase tracking-widest bg-blue-50 px-4 py-1.5 rounded-full border border-blue-100 shadow-sm inline-block">
             Đội ngũ võ sư tâm huyết
           </span>
           <h2 className="text-3xl sm:text-4xl font-black text-slate-950 uppercase italic mt-3 tracking-tight font-display">
-            Ban huấn luyện chính thức
+            Ban huấn luyện chính nhiệm
           </h2>
           <div className="w-12 h-1 bg-[#0054A6] mx-auto mt-3 rounded-full"></div>
           <p className="text-xs text-slate-500 mt-3 leading-relaxed">
@@ -1666,7 +1618,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
           <div className="text-center py-12 bg-white rounded-3xl border border-slate-150 shadow-sm max-w-md mx-auto relative z-10 animate-in fade-in duration-200">
             <span className="text-4xl">🔍</span>
             <p className="text-xs text-slate-500 font-bold mt-3">Không tìm thấy võ sư nào phù hợp với từ khóa.</p>
-            <button
+            <button 
               onClick={() => setSearchCoachQuery('')}
               className="mt-4 px-4 py-1.5 bg-[#0054A6] text-white rounded-lg text-xs font-bold hover:bg-blue-800 transition-colors cursor-pointer"
             >
@@ -1676,18 +1628,18 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         ) : showAllCoaches || searchCoachQuery.trim() ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 relative z-10 animate-in fade-in slide-in-from-bottom-3 duration-300">
             {visibleCoaches.map((coach) => (
-              <div
+              <div 
                 key={coach.id}
                 onClick={() => onSelectCoach(coach)}
-                className="vovinam-depth-card bg-white rounded-[2rem] p-8 border-2 border-slate-900 shadow-md text-center group hover:border-slate-900 hover:shadow-2xl transition-all duration-350 transform hover:-translate-y-2 flex flex-col justify-between cursor-pointer"
+                className="vovinam-depth-card bg-white rounded-[2rem] p-8 border border-slate-150 shadow-md text-center group hover:border-[#0054A6]/30 hover:shadow-2xl transition-all duration-350 transform hover:-translate-y-2 flex flex-col justify-between cursor-pointer"
               >
                 <div>
                   {/* Photo with beautiful dual ring indicator */}
                   <div className={`coach-avatar-ring w-32 h-32 mx-auto rounded-full overflow-hidden p-1.5 bg-white/90 border-[3px] shadow-xl relative group-hover:scale-105 transition-all duration-300 ${getBeltAvatarRingClass(coach.rank)}`}>
                     <div className="w-full h-full rounded-full overflow-hidden bg-slate-50 border border-white">
                       <PersonAvatar
-                        src={coach.photo}
-                        alt={coach.fullName}
+                        src={coach.photo} 
+                        alt={coach.fullName} 
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
                         iconClassName="w-14 h-14"
                       />
@@ -1697,7 +1649,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                   <h3 className="font-black text-slate-950 text-lg sm:text-xl mt-5 uppercase tracking-tight font-display">
                     {coach.fullName}
                   </h3>
-
+                  
                   <div className="flex justify-center items-center gap-2 mt-2 flex-wrap">
                     {(() => {
                       const style = getBeltStyle(coach.rank);
@@ -1753,22 +1705,22 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
             </button>
 
             <div
-              ref={(el) => { rowScrollRefs.current['COACHES'] = el; }}
-              className="flex gap-6 overflow-x-auto scrollbar-none pt-3 pb-6 scroll-smooth snap-x snap-mandatory px-2"
+              ref={(el) => (rowScrollRefs.current['COACHES'] = el)}
+              className="flex gap-6 overflow-x-auto scrollbar-none pb-6 scroll-smooth snap-x snap-mandatory px-2"
             >
               {visibleCoaches.map((coach) => (
-                <div
+                <div 
                   key={coach.id}
                   onClick={() => onSelectCoach(coach)}
-                  className="w-[280px] sm:w-[330px] shrink-0 snap-start bg-white rounded-[2rem] p-6 border-2 border-slate-900 shadow-md text-center group hover:border-slate-900 hover:shadow-2xl transition-all duration-350 transform hover:-translate-y-1 flex flex-col justify-between cursor-pointer"
+                  className="w-[280px] sm:w-[330px] shrink-0 snap-start bg-white rounded-[2rem] p-6 border border-slate-150 shadow-md text-center group hover:border-[#0054A6]/30 hover:shadow-2xl transition-all duration-350 transform hover:-translate-y-1 flex flex-col justify-between cursor-pointer"
                 >
                   <div>
                     {/* Photo with beautiful dual ring indicator */}
                     <div className={`coach-avatar-ring w-28 h-28 mx-auto rounded-full overflow-hidden p-1 bg-white/90 border-[3px] shadow-md relative group-hover:scale-105 transition-all duration-300 ${getBeltAvatarRingClass(coach.rank)}`}>
                       <div className="w-full h-full rounded-full overflow-hidden bg-slate-50 border border-white">
                         <PersonAvatar
-                          src={coach.photo}
-                          alt={coach.fullName}
+                          src={coach.photo} 
+                          alt={coach.fullName} 
                           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
                           iconClassName="w-12 h-12"
                         />
@@ -1778,7 +1730,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                     <h3 className="font-black text-slate-950 text-base sm:text-lg mt-4 uppercase tracking-tight font-display">
                       {coach.fullName}
                     </h3>
-
+                    
                     <div className="flex justify-center items-center gap-1.5 mt-2 flex-wrap">
                       {(() => {
                         const style = getBeltStyle(coach.rank);
@@ -1822,7 +1774,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
       {/* 8. THÀNH VIÊN (Members) */}
       <section className="py-20 bg-gradient-to-b from-[#f8fafc] to-[#f1f5f9] border-t border-slate-200/50 scroll-mt-32" id="section-members">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="vovinam-chapter-heading text-center max-w-2xl mx-auto mb-10">
+          <div className="text-center max-w-2xl mx-auto mb-10">
             <span className="text-[#0054A6] text-[10px] font-black uppercase tracking-widest bg-white px-4 py-1.5 rounded-full border border-slate-200 shadow-sm inline-block">
               Thế hệ tiếp nối xuất sắc
             </span>
@@ -1831,7 +1783,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
             </h2>
             <div className="w-12 h-1 bg-[#0054A6] mx-auto mt-3 rounded-full"></div>
             <p className="text-xs text-slate-500 mt-3 leading-relaxed">
-              Các môn sinh xuất sắc, luôn nổ lực, thất bại rồi lại tiếp tục cố gắng để phát triển hơn, là những nhân tố đầy triển vọng của phường Xóm Chiếu.
+              Các môn sinh xuất sắc, gương sáng chăm ngoan học giỏi và tích cực tham gia phong trào thi đua võ thuật Quận 4.
             </p>
           </div>
 
@@ -1871,7 +1823,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
           <div className="text-center py-12 bg-white rounded-3xl border border-slate-150 shadow-sm max-w-md mx-auto relative z-10 animate-in fade-in duration-200">
             <span className="text-4xl">🔍</span>
             <p className="text-xs text-slate-500 font-bold mt-3">Không tìm thấy môn sinh nào phù hợp với từ khóa.</p>
-            <button
+            <button 
               onClick={() => setSearchMemberQuery('')}
               className="mt-4 px-4 py-1.5 bg-[#0054A6] text-white rounded-lg text-xs font-bold hover:bg-blue-800 transition-colors cursor-pointer"
             >
@@ -1881,7 +1833,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         ) : showAllMembers || searchMemberQuery.trim() ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-6 relative z-10 animate-in fade-in slide-in-from-bottom-3 duration-300">
               {visibleMembers.map((m) => (
-                <div
+                <div 
                   key={m.id}
                   onClick={() => openMemberDetail(m)}
                   className="vovinam-depth-card bg-white rounded-3xl p-6 border border-slate-150 shadow-sm text-center hover:shadow-xl hover:border-[#0054A6]/20 transition-all duration-300 transform hover:-translate-y-1 cursor-pointer group flex flex-col justify-between min-h-[260px]"
@@ -1889,17 +1841,17 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                   <div>
                     <div className={`member-avatar-ring w-24 h-24 mx-auto rounded-full p-1 bg-slate-50 border-[3px] overflow-hidden group-hover:scale-105 transition-all duration-300 shadow-md ${getBeltAvatarRingClass(m.rank)}`}>
                       <PersonAvatar
-                        src={m.photo}
-                        alt={m.fullName}
+                        src={m.photo} 
+                        alt={m.fullName} 
                         className="w-full h-full rounded-full object-cover"
                         iconClassName="w-10 h-10"
                       />
                     </div>
-
+                    
                     <h4 className="font-black text-slate-950 text-sm sm:text-base mt-4 line-clamp-1 font-display uppercase tracking-tight group-hover:text-[#0054A6] transition-colors">
                       {m.fullName}
                     </h4>
-
+                    
                     <div className="flex justify-center items-center gap-1.5 mt-2 flex-wrap">
                       {(() => {
                         const style = getBeltStyle(m.rank);
@@ -1919,7 +1871,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                         </span>
                       )}
                     </div>
-
+                    
                     <div className="text-[10px] text-[#0054A6] mt-2.5 uppercase font-black tracking-wider font-mono">
                       Sinh năm {m.birthYear}
                     </div>
@@ -1951,11 +1903,11 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
               </button>
 
               <div
-                ref={(el) => { rowScrollRefs.current['MEMBERS'] = el; }}
+                ref={(el) => (rowScrollRefs.current['MEMBERS'] = el)}
                 className="flex gap-6 overflow-x-auto scrollbar-none pb-6 scroll-smooth snap-x snap-mandatory px-2"
               >
                 {visibleMembers.map((m) => (
-                  <div
+                  <div 
                     key={m.id}
                     onClick={() => openMemberDetail(m)}
                     className="w-[200px] sm:w-[240px] shrink-0 snap-start bg-white rounded-3xl p-6 border border-slate-150 shadow-sm text-center hover:shadow-xl hover:border-[#0054A6]/20 transition-all duration-300 transform hover:-translate-y-1 cursor-pointer group flex flex-col justify-between min-h-[260px]"
@@ -1963,17 +1915,17 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                     <div>
                       <div className={`member-avatar-ring w-20 h-20 mx-auto rounded-full p-1 bg-slate-50 border-[3px] overflow-hidden group-hover:scale-105 transition-all duration-300 shadow-md ${getBeltAvatarRingClass(m.rank)}`}>
                         <PersonAvatar
-                          src={m.photo}
-                          alt={m.fullName}
+                          src={m.photo} 
+                          alt={m.fullName} 
                           className="w-full h-full rounded-full object-cover"
                           iconClassName="w-8 h-8"
                         />
                       </div>
-
+                      
                       <h4 className="font-black text-slate-950 text-xs sm:text-sm mt-4 line-clamp-1 font-display uppercase tracking-tight group-hover:text-[#0054A6] transition-colors">
                         {m.fullName}
                       </h4>
-
+                      
                       <div className="flex justify-center items-center gap-1 mt-2 flex-wrap">
                         {(() => {
                           const style = getBeltStyle(m.rank);
@@ -1993,7 +1945,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                           </span>
                         )}
                       </div>
-
+                      
                       <div className="text-[10px] text-[#0054A6] mt-2.5 uppercase font-black tracking-wider font-mono">
                         Sinh năm {m.birthYear}
                       </div>
@@ -2014,9 +1966,9 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
       {/* 9. CÂU LẠC BỘ (Clubs - embedded map on click) */}
       <section className="py-16 sm:py-20 bg-white scroll-mt-32" id="section-clubs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="vovinam-chapter-heading text-center max-w-2xl mx-auto mb-10">
+          <div className="text-center max-w-2xl mx-auto mb-10">
             <span className="text-[#0054A6] text-[10px] font-black uppercase tracking-widest bg-blue-50 px-4 py-1.5 rounded-full border border-blue-100 shadow-sm inline-block">
-              Địa điểm các CLB
+              Địa điểm võ đường
             </span>
             <h2 className="text-3xl sm:text-4xl font-black text-slate-800 uppercase italic mt-3 tracking-tight font-display">
               Các điểm tập luyện Vovinam Xóm Chiếu
@@ -2027,7 +1979,37 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
             </p>
           </div>
 
-          <div className="relative group/slider">
+                    <div className="mb-8" aria-label="Chọn hình thức tập luyện">
+            <div className="mx-auto grid max-w-3xl gap-3 sm:grid-cols-2">
+              {TRAINING_COURSES.map(course => {
+                const isActive = activeTrainingCourse === course.id;
+                return (
+                  <button
+                    key={course.id}
+                    type="button"
+                    onClick={() => setActiveTrainingCourse(course.id)}
+                    className={`group flex min-h-28 items-center gap-4 rounded-2xl border p-4 text-left transition-all ${
+                      isActive
+                        ? 'border-[#0054A6] bg-[#0054A6] text-white shadow-xl shadow-blue-900/20'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#0054A6]/40 hover:bg-blue-50'
+                    }`}
+                  >
+                    <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${isActive ? 'bg-[#FFF200] text-[#0054A6]' : 'bg-white text-[#0054A6] shadow-sm'}`}>
+                      {course.id === 'fundamentals' ? <GraduationCap className="h-6 w-6" /> : <ShieldCheck className="h-6 w-6" />}
+                    </span>
+                    <span>
+                      <span className="block text-sm font-black uppercase tracking-wide">{course.name}</span>
+                      <span className={`mt-1 block text-xs leading-relaxed ${isActive ? 'text-blue-100' : 'text-slate-500'}`}>{course.description}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {visibleClubs.length === 0 && (
+              <p className="mt-5 text-center text-sm font-semibold text-slate-500">Chưa có CLB nào được mở cho khóa tập này.</p>
+            )}
+          </div>
+<div className="relative group/slider">
             {visibleClubs.length > 1 && (<>
               <button onClick={() => scrollRow('CLUBS', 'left')} className="absolute -left-4 top-1/2 -translate-y-1/2 z-20 bg-white/90 hover:bg-white text-slate-800 border border-slate-200/80 p-3 rounded-full shadow-lg transition-all hover:scale-110 active:scale-95 sm:opacity-0 sm:group-hover/slider:opacity-100 opacity-100 cursor-pointer" title="Trượt sang trái">
                 <ChevronLeft className="w-5 h-5 text-slate-700" />
@@ -2036,16 +2018,16 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                 <ChevronRight className="w-5 h-5 text-slate-700" />
               </button>
             </>)}
-            <div ref={(el) => { rowScrollRefs.current['CLUBS'] = el; }} className="flex gap-5 lg:gap-6 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory px-1 pb-5">
+            <div ref={(el) => (rowScrollRefs.current['CLUBS'] = el)} className="flex gap-5 lg:gap-6 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory px-1 pb-5">
             {visibleClubs.map((club) => (
-              <div
+              <div 
                 key={club.id}
                 onClick={() => onSelectClub(club)}
                 className="w-[88%] sm:w-[calc((100%_-_1.5rem)/2)] lg:w-[calc((100%_-_3rem)/3)] shrink-0 snap-start bg-slate-50 rounded-[2rem] overflow-hidden border border-slate-200/60 hover:border-[#0054A6]/30 cursor-pointer group shadow-sm hover:shadow-2xl transition-all duration-300 transform hover:-translate-y-1 flex flex-col justify-between"
               >
                 <div className="relative h-48 overflow-hidden bg-slate-900">
-                  <img
-                    src={club.image || 'https://images.unsplash.com/photo-1555597673-b21d5c935865?auto=format&fit=crop&w=800&q=80'}
+                  <img 
+                    src={club.image || 'https://images.unsplash.com/photo-1555597673-b21d5c935865?auto=format&fit=crop&w=800&q=80'} 
                     alt={club.name}
                     className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110 opacity-90"
                     loading="lazy"
@@ -2053,7 +2035,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                     referrerPolicy="no-referrer"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent"></div>
-
+                  
                   {/* Status Overlay */}
                   <div className="absolute top-4 right-4 z-10">
                     {club.status !== false ? (
@@ -2066,7 +2048,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                       </span>
                     )}
                   </div>
-
+                  
                   {/* Map Pin Overlay */}
                   <div className="absolute bottom-4 left-4 bg-white text-slate-950 text-[10px] font-black px-3.5 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 border border-slate-100">
                     <MapPin className="w-3.5 h-3.5 text-red-600 animate-bounce" />
@@ -2104,16 +2086,16 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
       {/* 10. LIÊN HỆ & LIÊN KẾT */}
       <section className="py-16 bg-gradient-to-r from-[#0054A6] to-[#003d7a] text-white border-t-4 border-[#FFF200] scroll-mt-32" id="section-contact">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 relative z-10 text-center space-y-10">
-
+          
           <div className="max-w-3xl mx-auto" data-seo-content="visible">
             <span className="text-[#FFF200] text-[10px] sm:text-xs font-black uppercase tracking-widest bg-blue-900/60 px-4 py-1.5 rounded-xl border border-[#FFF200]/30 inline-block mb-4 shadow-lg">
               Liên hệ võ đường
             </span>
             <h2 className="text-2xl sm:text-4xl font-black uppercase italic text-[#FFF200] font-display leading-tight drop-shadow-md">
-              {webConfig.seoTitle?.trim() || 'CLB Vovinam Xóm Chiếu - Việt Võ Đạo'}
+              {webConfig.seoTitle?.trim() || 'CLB Vovinam Xóm Chiếu - Việt Võ Đạo Quận 4'}
             </h2>
             <p className="text-sm sm:text-base text-blue-50 mt-4 leading-relaxed font-sans max-w-2xl mx-auto">
-              {webConfig.seoDescription?.trim() || 'Câu lạc bộ Vovinam Xóm Chiếu tại Xóm Chiếu, TP.HCM: lịch tập, huấn luyện viên, giải đấu, thành tích, tin tức và đăng ký tập luyện.'}
+              {webConfig.seoDescription?.trim() || 'Câu lạc bộ Vovinam Xóm Chiếu tại Quận 4, TP.HCM: lịch tập, huấn luyện viên, giải đấu, thành tích, tin tức và đăng ký tập luyện.'}
             </p>
           </div>
 
@@ -2156,9 +2138,9 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
             <p className="text-[10px] font-black text-[#FFF200] uppercase tracking-wider">Kết nối qua mạng xã hội truyền thông:</p>
             <div className="flex gap-4">
               {facebookUrl && (
-                <a
-                  href={facebookUrl}
-                  target="_blank"
+                <a 
+                  href={facebookUrl} 
+                  target="_blank" 
                   rel="noreferrer"
                   className="w-11 h-11 rounded-2xl bg-white/10 border border-white/10 flex items-center justify-center hover:bg-[#1877F2] hover:border-[#1877F2] transition-all duration-300 font-black"
                   title="Facebook"
@@ -2169,9 +2151,9 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                 </a>
               )}
               {instagramUrl && (
-                <a
-                  href={instagramUrl}
-                  target="_blank"
+                <a 
+                  href={instagramUrl} 
+                  target="_blank" 
                   rel="noreferrer"
                   className="w-11 h-11 rounded-2xl bg-white/10 border border-white/10 flex items-center justify-center hover:bg-gradient-to-br hover:from-[#833AB4] hover:via-[#E1306C] hover:to-[#FCAF45] hover:border-[#E1306C] transition-all duration-300 font-black"
                   title="Instagram"
@@ -2196,9 +2178,9 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                 </a>
               )}
               {threadsUrl && (
-                <a
-                  href={threadsUrl}
-                  target="_blank"
+                <a 
+                  href={threadsUrl} 
+                  target="_blank" 
                   rel="noreferrer"
                   className="w-11 h-11 rounded-2xl bg-white/10 border border-white/10 flex items-center justify-center hover:bg-black hover:border-white/30 transition-all duration-300 font-black"
                   title="Threads"
@@ -2209,9 +2191,9 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                 </a>
               )}
               {tiktokUrl && (
-                <a
-                  href={tiktokUrl}
-                  target="_blank"
+                <a 
+                  href={tiktokUrl} 
+                  target="_blank" 
                   rel="noreferrer"
                   className="w-11 h-11 rounded-2xl bg-white/10 border border-white/10 flex items-center justify-center hover:bg-black hover:border-[#25F4EE]/60 transition-all duration-300 font-black"
                   title="TikTok"
@@ -2237,11 +2219,13 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
       </footer>
       <Suspense fallback={null}>
       {selectedMember && (
-        <MemberDetailModal
-          member={selectedMember}
-          achievements={achievements}
-          clubs={clubs}
+        <MemberDetailModal 
+          member={selectedMember} 
+          achievements={achievements} 
+          clubs={clubs} 
           onClose={closeMemberDetail}
+          onSelectAchievement={onSelectAchievement}
+          onSelectClub={onSelectClub}
         />
       )}
       </Suspense>

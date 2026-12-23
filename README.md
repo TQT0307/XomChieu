@@ -20,8 +20,10 @@ Có thể dùng ba biến rời `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, 
 
 ## Deploy Vercel
 
+Xem [quy trình kiểm tra và phát hành](QUY-TRINH-KIEM-TRA.md). Nhánh `main` dùng để tạo bản chờ kiểm tra. Chỉ chuyển tên miền thật sau khi kiểm tra đúng phiên bản.
+
 - Framework Preset: Vite
-- Build Command: `npm run build`
+- Build Command: `npm run verify`
 - Output Directory: `dist`
 - Node.js: 20 trở lên
 

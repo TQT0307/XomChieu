@@ -22,10 +22,9 @@ test('scroll spy activates Contact in the reading area and at page bottom', () =
 });
 test('training form contains required identity and club fields plus optional message', () => {
   assert.match(modal, /fullName/); assert.match(modal, /type="email"/);
-  assert.match(modal, /getStoredVisitorName/);
   assert.match(modal, /clubId/); assert.match(modal, /không bắt buộc/);
   assert.match(modal, /trainingDays/); assert.match(modal, /trainingHours/); assert.match(modal, /club\.address/);
-  assert.match(modal, /e\.target===e\.currentTarget/); assert.match(modal, /aria-label=\{copy\.close\}/);
+  assert.match(modal, /e\.target===e\.currentTarget/); assert.match(modal, /aria-label="Đóng form đăng ký"/);
 });
 
 test('registration API stores a signed one-time approval and emails both parties', () => {
@@ -48,25 +47,22 @@ test('Gmail SMTP is preferred and Resend remains a fallback', () => {
   assert.match(api, /process\.env\.GMAIL_USER/);
   assert.match(api, /process\.env\.GMAIL_APP_PASSWORD/);
   assert.match(api, /nodemailer\.createTransport/);
-  assert.match(api, /host: "smtp\.gmail\.com"/);
-  assert.match(api, /port: 465/);
-  assert.match(api, /secure: true/);
-  assert.match(api, /minVersion: "TLSv1\.2"/);
-  assert.match(api, /@resend\\\.dev/);
+  assert.match(api, /service: "gmail"/);
   assert.match(api, /process\.env\.RESEND_API_KEY/);
   assert.match(api, /info\?\.accepted/);
   assert.match(api, /không chấp nhận người nhận/);
   assert.match(api, /text: plainText/);
   assert.match(api, /envelope: \{ from: gmailUser, to: \[recipient\] \}/);
-  assert.doesNotMatch(api, /^\s*sender:/m);
+  assert.match(api, /sender: \{ name: senderName, address: gmailUser \}/);
   assert.match(api, /X-Entity-Ref-ID/);
   assert.match(api, /miền đã xác minh/);
 });
 
 
 test('form closes after a successful registration but stays open on failure', () => {
-  assert.match(modal, /window\.setTimeout/);
-  assert.match(modal, /if \(!response\.ok\)/);
+  assert.match(modal, /if\s*\(!response\.ok\)\s*throw new Error/);
+  assert.match(modal, /window\.setTimeout\(\(\)\s*=>\s*\{[\s\S]*?onClose\(\);[\s\S]*?\},\s*emailWasSent\s*\?\s*3000\s*:\s*4500\)/);
+  assert.match(modal, /catch\s*\(error\)\s*\{\s*setResult\(\{\s*type:\s*'error'/);
 });
 
 
@@ -113,10 +109,10 @@ test('confirmed registration link shows approved status and full form details', 
 });
 
 test('successful registration remains visible before the form closes', () => {
-  assert.match(modal, /success:\s*'Registration successful!/);
-  assert.match(modal, /3000/);
+  assert.match(modal, /Đăng ký thành công!/);
+  assert.match(modal, /Đăng ký đã được ghi nhận!/);
+  assert.match(modal, /emailWasSent\s*\?\s*3000\s*:\s*4500/);
   assert.match(modal, /setResult\(null\);\s*onClose\(\)/);
-  assert.match(api, /emailDelivered \? 201 : 202/);
 });
 test('Gmail dark mode keeps confirmation text readable', () => {
   assert.match(api, /gmail-blend-screen/);
@@ -130,7 +126,7 @@ test('Gmail dark mode keeps confirmation text readable', () => {
 });
 test('registration accepts only a complete Gmail address on client and server', () => {
   assert.match(modal, /isValidGmailAddress/);
-  assert.match(modal, /maxLength=\{74\}/);
+  assert.match(modal, /pattern="\[A-Za-z0-9\]/);
   assert.match(modal, /@gmail\\\.com/);
   assert.match(api, /isValidRegistrationGmail\(email\)/);
   assert.match(api, /tennguoidung@gmail\.com/);
@@ -141,18 +137,4 @@ test('confirmation email is uniquely traceable and avoids automated-mail headers
   assert.match(api, /notificationMessageId/);
   assert.match(api, /Xác nhận đăng ký tập luyện - \$\{registration\.fullName\}/);
   assert.doesNotMatch(api, /"Auto-Submitted": "auto-generated"/);
-});
-
-test('training form has stable built-in Vietnamese and English copy', () => {
-  assert.match(modal, /REGISTRATION_COPY/);
-  assert.match(modal, /Training registration/);
-  assert.match(modal, /Begin your Vovinam journey/);
-  assert.match(modal, /Submit training registration/);
-  assert.match(modal, /readRegistrationLanguage/);
-  assert.match(modal, /translate="no"/);
-});
-
-test('club detail hero fills the same 16:9 frame as other public details', () => {
-  const clubModal = fs.readFileSync(new URL('../src/components/ClubDetailModal.tsx', import.meta.url), 'utf8');
-  assert.match(clubModal, /foregroundAspectRatio="16:9"/);
 });
