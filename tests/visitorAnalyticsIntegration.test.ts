@@ -69,7 +69,7 @@ test('analytics counts accepted visits and protects summaries', async () => {
     const summary = async (adminCookie: string) => {
       const response = await fetch(`${base}/api/analytics/summary`, { headers: { cookie: adminCookie } });
       assert.equal(response.status, 200);
-      type Counts = { sectionViews: Record<string, number>; sectionViewsSince: string };
+      type Counts = { sectionViews: Record<string, number>; sectionViewsSince: string; seenSectionViews: Record<string, number> };
       return await response.json() as { storage: string; summary: Counts & { totalVisitors: number; totalPageviews: number; totalSessions: number; today: Counts & { date: string; visitors: number; pageviews: number; sessions: number } } };
     };
     const payload = { visitorId: 'visitor_test_12345678', sessionId: 'session_test_12345678', event: 'pageview', path: '#section-highlights', visitorName: 'Khách thử' };
@@ -105,6 +105,24 @@ test('analytics counts accepted visits and protects summaries', async () => {
     assert.equal(updated.totalPageviews, before.summary.totalPageviews + 3);
     assert.deepEqual(updated.sectionViews, { '#section-highlights': 1, '#section-coaches': 2 });
     assert.deepEqual(updated.today.sectionViews, updated.sectionViews);
+    const mark = (count: number, adminCookie = cookie('admin', 'super'), path = '#section-coaches') =>
+      fetch(`${base}/api/analytics/seen`, {
+        method: 'POST', headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ count, path })
+      });
+    assert.equal((await mark(2, '')).status, 401);
+    assert.equal((await mark(2, cookie('assistant', 'assistant'))).status, 403);
+    assert.equal((await mark(2, undefined, '#section-invalid')).status, 400);
+    assert.equal((await mark(-1)).status, 400);
+    assert.equal((await mark(2)).status, 200);
+    await mark(1);
+    const read = await summary(cookie('admin', 'super'));
+    assert.deepEqual(read.summary.seenSectionViews, { '#section-coaches': 2 });
+    assert.deepEqual(read.summary.sectionViews, updated.sectionViews);
+    await post({ ...coach, visitorId: 'another_visitor_12345678' });
+    const refreshed = await summary(cookie('admin', 'super'));
+    assert.equal(refreshed.summary.sectionViews['#section-coaches'], 3);
+    assert.equal(refreshed.summary.seenSectionViews['#section-coaches'], 2);
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     for (const socket of sockets) socket.destroy();

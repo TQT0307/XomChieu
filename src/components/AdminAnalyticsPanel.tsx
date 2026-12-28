@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { chartViews, sectionLabels, type SectionStats } from '../../shared/sectionViews';
+import { chartViews, sectionLabels, type SectionCounts, type SectionStats } from '../../shared/sectionViews';
+import AnalyticsSectionPicker from './AnalyticsSectionPicker';
 import {
   Activity, ChevronLeft, ChevronRight, Clock3, Eye, Laptop, Monitor, RefreshCw,
   Smartphone, Tablet, TrendingUp, Users
@@ -32,6 +33,7 @@ type AnalyticsVisitor = {
 
 type AnalyticsPayload = {
   summary: SectionStats & {
+    seenSectionViews?: SectionCounts;
     totalPageviews: number;
     totalSessions: number;
     totalVisitors: number;
@@ -74,6 +76,8 @@ export default function AdminAnalyticsPanel() {
   const [lastLoadedAt, setLastLoadedAt] = useState<Date | null>(null);
   const [visitorPage, setVisitorPage] = useState(1);
   const [selectedSection, setSelectedSection] = useState('');
+  const [seen, setSeen] = useState<SectionCounts>({});
+  const [saveError, setSaveError] = useState('');
   const chartRef = useRef<HTMLDivElement>(null);
 
   const loadAnalytics = useCallback(async (showLoading = false) => {
@@ -85,6 +89,13 @@ export default function AdminAnalyticsPanel() {
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || 'Không tải được thống kê truy cập.');
+      setSeen(previous => {
+        const updated = { ...previous };
+        for (const path of Object.keys(sectionLabels)) {
+          updated[path] = Math.max(previous[path] || 0, payload.summary.seenSectionViews?.[path] || 0);
+        }
+        return updated;
+      });
       setData(payload as AnalyticsPayload);
       setError('');
       setLastLoadedAt(new Date());
@@ -105,6 +116,29 @@ export default function AdminAnalyticsPanel() {
 
   const since = data?.summary.sectionViewsSince;
   const counts = data?.summary.sectionViews || {};
+  const selectSection = async (path: string) => {
+    setSelectedSection(path);
+    const count = counts[path] || 0;
+    const previous = seen[path] || 0;
+    if (!path || count <= previous) return;
+    setSaveError('');
+    setSeen(current => ({ ...current, [path]: count }));
+    try {
+      const response = await fetch('/api/analytics/seen', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, count }),
+        keepalive: true
+      });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (!Number.isSafeInteger(result.seen) || result.seen < count) throw new Error();
+    } catch {
+      setSeen(current => current[path] === count ? { ...current, [path]: previous } : current);
+      setSaveError('Chưa lưu được trạng thái đã xem. Vui lòng chọn lại mục này.');
+    }
+  };
   const days = (data?.days || []).map(day => ({
     ...day, views: chartViews(day, selectedSection, since)
   }));
@@ -174,18 +208,9 @@ export default function AdminAnalyticsPanel() {
               <TrendingUp className="h-5 w-5 text-[#0054A6]" />
               <h3 className="text-sm font-black uppercase text-slate-800">Lượt xem theo mục</h3>
             </div>
-            <select
-              aria-label="Chọn mục để xem thống kê"
-              value={selectedSection}
-              onChange={event => setSelectedSection(event.target.value)}
-              className="min-h-11 w-full max-w-full cursor-pointer rounded-xl border border-blue-200 bg-blue-50 px-3 text-sm font-bold text-[#0054A6] focus:ring-2 focus:ring-blue-400 sm:w-72"
-            >
-              <option value="">Toàn website</option>
-              {Object.entries(sectionLabels).map(([path, label]) => (
-                <option key={path} value={path}>{label}{since ? ` · ${formatNumber(counts[path])} lượt` : ''}</option>
-              ))}
-            </select>
+            <AnalyticsSectionPicker value={selectedSection} counts={counts} seen={seen} onSelect={selectSection} />
           </div>
+          {saveError && <p className="mt-2 text-xs text-rose-700" role="alert">{saveError}</p>}
           <div aria-live="polite" className="my-4 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-xs font-medium text-slate-600">
             <span className="text-base font-black text-[#0054A6]">{formatNumber(total)} lượt xem</span>
             <span>14 ngày gần nhất <strong className="ml-1 text-slate-900">{formatNumber(periodViews)}</strong></span>

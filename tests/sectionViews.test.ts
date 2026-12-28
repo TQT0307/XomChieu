@@ -1,7 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chartViews, readSectionCounts, sectionLabels, sectionViewUpdate } from '../shared/sectionViews';
+import { chartViews, readSectionCounts, sectionLabels, sectionViewUpdate, summaryViewUpdate, seenCounts, markSectionSeen } from '../shared/sectionViews';
 import { startVisitorAnalytics } from '../src/utils/visitorAnalytics';
+
+test('only views after rollout are unread, independently per section and admin', () => {
+  const coach = '#section-coaches';
+  const news = '#section-news';
+  const old = { sectionViews: { [coach]: 50, [news]: 3 } };
+  assert.deepEqual(seenCounts(old, 'a'), old.sectionViews);
+  const summary = { ...old, sectionReads: { a: {} as Record<string, number> } };
+  for (const path of [coach, news, coach, coach]) {
+    Object.assign(summary, summaryViewUpdate(summary, path, '2026-12-28'));
+  }
+  assert.equal(summary.sectionViews[coach] - seenCounts(summary, 'a')[coach], 3);
+  summary.sectionReads.a[coach] = markSectionSeen(summary, 'a', coach, 52);
+  assert.equal(markSectionSeen(summary, 'a', coach, 51), 52);
+  assert.equal(markSectionSeen(summary, 'a', coach, 999), 53);
+  assert.equal(summary.sectionViews[coach] - seenCounts(summary, 'a')[coach], 1);
+  assert.equal(summary.sectionViews[news] - seenCounts(summary, 'a')[news], 1);
+  assert.equal(seenCounts(summary, 'b')[coach], 50);
+});
 
 test('section counts start independently of historic totals and are limited to the nine public sections', () => {
   const path = '#section-coaches';

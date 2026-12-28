@@ -11,7 +11,10 @@ import { createClient } from "@vercel/kv";
 import { createClient as createRedisRawClient } from "redis";
 import { initializeApp, getApps, cert } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
-import { readSectionCounts, sectionLabels, sectionViewUpdate, type SectionStats } from "../shared/sectionViews.js";
+import {
+  markSectionSeen, readSectionCounts, sectionLabels, sectionViewUpdate, seenCounts, summaryViewUpdate,
+  type SectionStats, type SectionSummary
+} from "../shared/sectionViews.js";
 import {
   canAccessAdminPermission,
   hashPassword,
@@ -119,6 +122,7 @@ type AnalyticsVisitorRecord = {
 const analyticsMemoryVisitors = new Map<string, AnalyticsVisitorRecord>();
 const analyticsMemoryDays = new Map<string, SectionStats & { date: string; pageviews: number; sessions: number; visitors: number }>();
 const analyticsMemorySummary = { totalPageviews: 0, totalSessions: 0, totalVisitors: 0, updatedAt: "", sectionViews: {}, sectionViewsSince: "" };
+const memorySectionReads: NonNullable<SectionSummary["sectionReads"]> = {};
 const analyticsRateLimits = new Map<string, number>();
 
 // Body parser
@@ -2588,7 +2592,7 @@ function trackAnalyticsInMemory(payload: AnalyticsTrackPayload) {
   analyticsMemorySummary.updatedAt = payload.nowIso;
   const day = analyticsMemoryDays.get(payload.day) || { date: payload.day, pageviews: 0, sessions: 0, visitors: 0 };
   if (pageviewIncrement) {
-    Object.assign(analyticsMemorySummary, sectionViewUpdate(analyticsMemorySummary, payload.path, payload.day));
+    Object.assign(analyticsMemorySummary, summaryViewUpdate(analyticsMemorySummary, payload.path, payload.day));
     Object.assign(day, sectionViewUpdate(day, payload.path, payload.day));
   }
   day.pageviews += pageviewIncrement;
@@ -2640,7 +2644,7 @@ async function trackAnalyticsInFirestore(dbInstance: any, payload: AnalyticsTrac
       }, { merge: true });
       if (pageviewIncrement || isNewVisitor || isNewSession) {
         transaction.set(summaryRef, {
-          ...(pageviewIncrement ? sectionViewUpdate(summary, payload.path, payload.day) : {}),
+          ...(pageviewIncrement ? summaryViewUpdate(summary, payload.path, payload.day) : {}),
           totalPageviews: Number(summary.totalPageviews || 0) + pageviewIncrement,
           totalSessions: Number(summary.totalSessions || 0) + (isNewSession ? 1 : 0),
           totalVisitors: Number(summary.totalVisitors || 0) + (isNewVisitor ? 1 : 0),
@@ -2661,7 +2665,7 @@ async function trackAnalyticsInFirestore(dbInstance: any, payload: AnalyticsTrac
   );
 }
 
-function buildMemoryAnalyticsResponse() {
+function buildMemoryAnalyticsResponse(adminKey: string) {
   const now = Date.now();
   const visitors = Array.from(analyticsMemoryVisitors.values())
     .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
@@ -2671,7 +2675,13 @@ function buildMemoryAnalyticsResponse() {
   });
   return {
     summary: {
-      ...analyticsMemorySummary,
+      totalPageviews: analyticsMemorySummary.totalPageviews,
+      totalSessions: analyticsMemorySummary.totalSessions,
+      totalVisitors: analyticsMemorySummary.totalVisitors,
+      updatedAt: analyticsMemorySummary.updatedAt,
+      sectionViews: analyticsMemorySummary.sectionViews,
+      sectionViewsSince: analyticsMemorySummary.sectionViewsSince,
+      seenSectionViews: seenCounts({ ...analyticsMemorySummary, sectionReads: memorySectionReads }, adminKey),
       activeVisitors: visitors.filter(visitor => now - Date.parse(visitor.lastSeenAt) <= ANALYTICS_ACTIVE_WINDOW_MS).length,
       today: days[days.length - 1]
     },
@@ -2733,10 +2743,43 @@ app.post("/api/analytics/track", requireSameOrigin, async (req, res) => {
   }
 });
 
-app.get("/api/analytics/summary", requireAdminSession, requireSuperAdmin, async (_req, res) => {
+function analyticsAdminKey(req: any) {
+  return createHash("sha256").update(String(req.adminSession.id)).digest("hex");
+}
+
+app.post("/api/analytics/seen", requireSameOrigin, requireAdminSession, requireSuperAdmin, async (req, res) => {
+  const { path, count } = req.body || {};
+  if (typeof path !== "string" || !Object.hasOwn(sectionLabels, path) || !Number.isSafeInteger(count) || count < 1) {
+    return res.status(400).json({ error: "Mốc lượt xem không hợp lệ." });
+  }
   try {
+    const key = analyticsAdminKey(req);
     const dbInstance = await getFirebaseFirestore();
-    if (!dbInstance) return res.json(buildMemoryAnalyticsResponse());
+    if (!dbInstance) {
+      const seen = markSectionSeen({ ...analyticsMemorySummary, sectionReads: memorySectionReads }, key, path, count);
+      memorySectionReads[key] = { ...memorySectionReads[key], [path]: seen };
+      return res.json({ seen });
+    }
+    const ref = dbInstance.collection(ANALYTICS_COLLECTION).doc("summary");
+    const seen = await withTimeout(dbInstance.runTransaction(async (transaction: any) => {
+      const summary = (await transaction.get(ref)).data() || {};
+      const next = markSectionSeen(summary, key, path, count);
+      if (next > (seenCounts(summary, key)[path] || 0)) {
+        transaction.set(ref, { sectionReads: { [key]: { [path]: next } } }, { merge: true });
+      }
+      return next;
+    }), 7000, "Analytics read marker timed out");
+    return res.json({ seen });
+  } catch {
+    return res.status(503).json({ error: "Chưa lưu được trạng thái đã xem." });
+  }
+});
+
+app.get("/api/analytics/summary", requireAdminSession, requireSuperAdmin, async (req, res) => {
+  try {
+    const adminKey = analyticsAdminKey(req);
+    const dbInstance = await getFirebaseFirestore();
+    if (!dbInstance) return res.json(buildMemoryAnalyticsResponse(adminKey));
     const collection = dbInstance.collection(ANALYTICS_COLLECTION);
     const dayKeys = analyticsRecentDays();
     const results: any[] = await withTimeout(Promise.all([
@@ -2789,6 +2832,7 @@ app.get("/api/analytics/summary", requireAdminSession, requireSuperAdmin, async 
     res.json({
       summary: {
         sectionViews: readSectionCounts(summary.sectionViews),
+        seenSectionViews: seenCounts(summary, adminKey),
         sectionViewsSince: String(summary.sectionViewsSince || ""),
         totalPageviews: Number(summary.totalPageviews || 0),
         totalSessions: Number(summary.totalSessions || 0),

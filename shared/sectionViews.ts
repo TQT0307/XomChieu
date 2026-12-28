@@ -12,6 +12,30 @@ export const sectionLabels: Record<string, string> = {
 
 export type SectionCounts = Record<string, number>;
 export type SectionStats = { sectionViews?: SectionCounts; sectionViewsSince?: string };
+export type SectionSummary = SectionStats & {
+  sectionBaseline?: SectionCounts;
+  sectionReads?: Record<string, SectionCounts>;
+};
+
+// Freeze the pre-release totals before counting the first new visit.
+export function summaryViewUpdate(summary: SectionSummary, path: string, day: string) {
+  return {
+    ...sectionViewUpdate(summary, path, day),
+    ...(summary.sectionBaseline ? {} : { sectionBaseline: readSectionCounts(summary.sectionViews) })
+  };
+}
+
+export function seenCounts(summary: SectionSummary, adminKey: string): SectionCounts {
+  const baseline = readSectionCounts(summary.sectionBaseline ?? summary.sectionViews);
+  return { ...baseline, ...readSectionCounts(summary.sectionReads?.[adminKey]) };
+}
+
+export function markSectionSeen(summary: SectionSummary, adminKey: string, path: string, count: number) {
+  const total = summary.sectionViews?.[path] || 0;
+  const previous = seenCounts(summary, adminKey)[path] || 0;
+  // A delayed click must not acknowledge views received after the chart loaded.
+  return Math.max(previous, Math.min(total, count));
+}
 
 export function readSectionCounts(raw: unknown): SectionCounts {
   const counts: SectionCounts = {};
