@@ -101,6 +101,7 @@ export const pushDetailRoute = (kind: DetailKind, publicLabel: string | number) 
     '',
     nextHash
   );
+  window.dispatchEvent(new Event('vovinam:section-view'));
 };
 
 export const closeDetailRoute = (kind: DetailKind) => {

@@ -2756,7 +2756,7 @@ export default function AdminPanel({
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8" id="admin-panel-container">
+    <div className={`mx-auto w-full px-4 sm:px-6 py-8 ${activeTab === 'analytics' ? 'max-w-[1800px] xl:px-8' : 'max-w-7xl'}`} id="admin-panel-container">
       {/* Admin Top Status Bar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm mb-6 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -2889,7 +2889,7 @@ export default function AdminPanel({
         </aside>
 
         {/* Admin Working Space */}
-        <div className="flex-1" id="admin-main-stage">
+        <div className="min-w-0 flex-1" id="admin-main-stage">
           {activeTab === 'analytics' && currentAdmin?.role === 'super' && (
             <React.Suspense fallback={<div className="p-6 text-sm text-slate-500">Đang tải thống kê truy cập...</div>}>
               <AdminAnalyticsPanel />

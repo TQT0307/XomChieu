@@ -1,3 +1,5 @@
+import { isAdminHash } from './adminRoute';
+
 const VISITOR_STORAGE_KEY = 'vovinam_anonymous_visitor';
 const SESSION_STORAGE_KEY = 'vovinam_anonymous_session';
 export const VISITOR_NAME_STORAGE_KEY = 'vovinam_visitor_name';
@@ -91,20 +93,29 @@ export function startVisitorAnalytics() {
   const sessionId = getOrCreateId(window.sessionStorage, SESSION_STORAGE_KEY);
   let lastSection = '';
   let lastSentAt = 0;
+  let scrollTimer: number | undefined;
 
   const trackPageview = () => {
+    window.clearTimeout(scrollTimer);
+    if (isAdminHash(window.location.hash) || document.visibilityState !== 'visible') return;
     const section = currentSection();
     if (section === lastSection) return;
     lastSection = section;
     lastSentAt = Date.now();
     sendAnalyticsEvent(visitorId, sessionId, 'pageview');
   };
+  // Explicit navigation counts immediately. Ignore sections passed in a quick swipe.
+  const onSectionScroll = () => {
+    window.clearTimeout(scrollTimer);
+    scrollTimer = window.setTimeout(trackPageview, 750);
+  };
   const heartbeat = () => {
-    if (document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible' || isAdminHash(window.location.hash)) return;
     lastSentAt = Date.now();
     sendAnalyticsEvent(visitorId, sessionId, 'heartbeat');
   };
   const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') trackPageview();
     if (document.visibilityState === 'visible' && Date.now() - lastSentAt >= HEARTBEAT_INTERVAL_MS) {
       heartbeat();
     }
@@ -114,10 +125,13 @@ export function startVisitorAnalytics() {
   const interval = window.setInterval(heartbeat, HEARTBEAT_INTERVAL_MS);
   window.addEventListener('hashchange', trackPageview, { passive: true });
   window.addEventListener('vovinam:section-view', trackPageview);
+  window.addEventListener('vovinam:section-scroll', onSectionScroll);
   window.addEventListener('pagehide', heartbeat, { passive: true });
   document.addEventListener('visibilitychange', onVisibilityChange, { passive: true });
   return () => {
     window.clearInterval(interval);
+    window.clearTimeout(scrollTimer);
+    window.removeEventListener('vovinam:section-scroll', onSectionScroll);
     window.removeEventListener('hashchange', trackPageview);
     window.removeEventListener('vovinam:section-view', trackPageview);
     window.removeEventListener('pagehide', heartbeat);

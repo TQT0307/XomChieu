@@ -11,6 +11,7 @@ import { createClient } from "@vercel/kv";
 import { createClient as createRedisRawClient } from "redis";
 import { initializeApp, getApps, cert } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
+import { readSectionCounts, sectionLabels, sectionViewUpdate, type SectionStats } from "../shared/sectionViews.js";
 import {
   canAccessAdminPermission,
   hashPassword,
@@ -116,8 +117,8 @@ type AnalyticsVisitorRecord = {
 };
 
 const analyticsMemoryVisitors = new Map<string, AnalyticsVisitorRecord>();
-const analyticsMemoryDays = new Map<string, { date: string; pageviews: number; sessions: number; visitors: number }>();
-const analyticsMemorySummary = { totalPageviews: 0, totalSessions: 0, totalVisitors: 0, updatedAt: "" };
+const analyticsMemoryDays = new Map<string, SectionStats & { date: string; pageviews: number; sessions: number; visitors: number }>();
+const analyticsMemorySummary = { totalPageviews: 0, totalSessions: 0, totalVisitors: 0, updatedAt: "", sectionViews: {}, sectionViewsSince: "" };
 const analyticsRateLimits = new Map<string, number>();
 
 // Body parser
@@ -2586,6 +2587,10 @@ function trackAnalyticsInMemory(payload: AnalyticsTrackPayload) {
   analyticsMemorySummary.totalVisitors += isNewVisitor ? 1 : 0;
   analyticsMemorySummary.updatedAt = payload.nowIso;
   const day = analyticsMemoryDays.get(payload.day) || { date: payload.day, pageviews: 0, sessions: 0, visitors: 0 };
+  if (pageviewIncrement) {
+    Object.assign(analyticsMemorySummary, sectionViewUpdate(analyticsMemorySummary, payload.path, payload.day));
+    Object.assign(day, sectionViewUpdate(day, payload.path, payload.day));
+  }
   day.pageviews += pageviewIncrement;
   day.sessions += isNewSession ? 1 : 0;
   day.visitors += isNewDay ? 1 : 0;
@@ -2635,6 +2640,7 @@ async function trackAnalyticsInFirestore(dbInstance: any, payload: AnalyticsTrac
       }, { merge: true });
       if (pageviewIncrement || isNewVisitor || isNewSession) {
         transaction.set(summaryRef, {
+          ...(pageviewIncrement ? sectionViewUpdate(summary, payload.path, payload.day) : {}),
           totalPageviews: Number(summary.totalPageviews || 0) + pageviewIncrement,
           totalSessions: Number(summary.totalSessions || 0) + (isNewSession ? 1 : 0),
           totalVisitors: Number(summary.totalVisitors || 0) + (isNewVisitor ? 1 : 0),
@@ -2644,6 +2650,7 @@ async function trackAnalyticsInFirestore(dbInstance: any, payload: AnalyticsTrac
       if (pageviewIncrement || isNewSession || isNewDay) {
         transaction.set(dayRef, {
           date: payload.day,
+          ...(pageviewIncrement ? sectionViewUpdate(day, payload.path, payload.day) : {}),
           pageviews: Number(day.pageviews || 0) + pageviewIncrement,
           sessions: Number(day.sessions || 0) + (isNewSession ? 1 : 0),
           visitors: Number(day.visitors || 0) + (isNewDay ? 1 : 0),
@@ -2688,7 +2695,11 @@ app.post("/api/analytics/track", requireSameOrigin, async (req, res) => {
     const event: AnalyticsEvent = req.body?.event === "heartbeat"
       ? "heartbeat"
       : req.body?.event === "identify" ? "identify" : "pageview";
-    const rateLimitKey = `${visitorHash}:${event}`;
+    const path = normalizeAnalyticsPath(req.body?.path);
+    if (!Object.hasOwn(sectionLabels, path) || (req.body?.path && !/^#section-[a-z-]+(?:\/|$)/i.test(req.body.path))) {
+      return res.status(202).json({ accepted: true, ignored: "unknown-section" });
+    }
+    const rateLimitKey = event === "pageview" ? `${visitorHash}:${event}:${path}` : `${visitorHash}:${event}`;
     const minimumInterval = event === "pageview" ? 750 : event === "identify" ? 2_000 : ANALYTICS_RATE_LIMIT_MS;
     const lastAcceptedAt = analyticsRateLimits.get(rateLimitKey) || 0;
     if (now - lastAcceptedAt < minimumInterval) {
@@ -2705,7 +2716,7 @@ app.post("/api/analytics/track", requireSameOrigin, async (req, res) => {
       sessionHash: createHash("sha256").update(sessionId).digest("hex").slice(0, 32),
       event,
       visitorName: normalizeAnalyticsVisitorName(req.body?.visitorName),
-      path: normalizeAnalyticsPath(req.body?.path),
+      path,
       language: normalizeAnalyticsLanguage(req.body?.language),
       referrerHost: normalizeReferrerHost(req.body?.referrer),
       ...getAnalyticsDevice(req),
@@ -2738,7 +2749,7 @@ app.get("/api/analytics/summary", requireAdminSession, requireSuperAdmin, async 
     const visitorQuery: any = results[results.length - 1];
     const days = dayKeys.map((date, index) => {
       const value = daySnapshots[index]?.exists ? daySnapshots[index].data() || {} : {};
-      return { date, pageviews: Number(value.pageviews || 0), sessions: Number(value.sessions || 0), visitors: Number(value.visitors || 0) };
+      return { date, pageviews: Number(value.pageviews || 0), sessions: Number(value.sessions || 0), visitors: Number(value.visitors || 0), sectionViews: readSectionCounts(value.sectionViews) };
     });
     const recentVisitors: AnalyticsVisitorRecord[] = [];
     visitorQuery.forEach((snapshot: any) => {
@@ -2777,6 +2788,8 @@ app.get("/api/analytics/summary", requireAdminSession, requireSuperAdmin, async 
     const now = Date.now();
     res.json({
       summary: {
+        sectionViews: readSectionCounts(summary.sectionViews),
+        sectionViewsSince: String(summary.sectionViewsSince || ""),
         totalPageviews: Number(summary.totalPageviews || 0),
         totalSessions: Number(summary.totalSessions || 0),
         totalVisitors: Number(summary.totalVisitors || 0),

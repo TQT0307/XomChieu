@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { chartViews, sectionLabels, type SectionStats } from '../../shared/sectionViews';
 import {
   Activity, ChevronLeft, ChevronRight, Clock3, Eye, Laptop, Monitor, RefreshCw,
   Smartphone, Tablet, TrendingUp, Users
 } from 'lucide-react';
 
-type AnalyticsDay = {
+type AnalyticsDay = SectionStats & {
   date: string;
   pageviews: number;
   sessions: number;
@@ -30,7 +31,7 @@ type AnalyticsVisitor = {
 };
 
 type AnalyticsPayload = {
-  summary: {
+  summary: SectionStats & {
     totalPageviews: number;
     totalSessions: number;
     totalVisitors: number;
@@ -45,18 +46,6 @@ type AnalyticsPayload = {
 
 const VISITOR_PAGE_SIZE = 15;
 const ACTIVE_VISITOR_WINDOW_MS = 15 * 60 * 1000;
-
-const sectionLabels: Record<string, string> = {
-  '#section-about': 'Giới thiệu',
-  '#section-news': 'Tin tức',
-  '#section-tournaments': 'Giải đấu',
-  '#section-highlights': 'Highlights',
-  '#section-achievements': 'Thành tích',
-  '#section-coaches': 'Huấn luyện viên',
-  '#section-members': 'Môn sinh',
-  '#section-clubs': 'Điểm tập',
-  '#section-contact': 'Liên hệ'
-};
 
 const formatNumber = (value: number) => new Intl.NumberFormat('vi-VN').format(value || 0);
 const formatDateTime = (value: string) => value
@@ -84,6 +73,8 @@ export default function AdminAnalyticsPanel() {
   const [error, setError] = useState('');
   const [lastLoadedAt, setLastLoadedAt] = useState<Date | null>(null);
   const [visitorPage, setVisitorPage] = useState(1);
+  const [selectedSection, setSelectedSection] = useState('');
+  const chartRef = useRef<HTMLDivElement>(null);
 
   const loadAnalytics = useCallback(async (showLoading = false) => {
     if (showLoading) setLoading(true);
@@ -112,10 +103,19 @@ export default function AdminAnalyticsPanel() {
     return () => window.clearInterval(interval);
   }, [loadAnalytics]);
 
-  const maxDailyViews = useMemo(
-    () => Math.max(1, ...(data?.days || []).map(day => day.pageviews)),
-    [data?.days]
-  );
+  const since = data?.summary.sectionViewsSince;
+  const counts = data?.summary.sectionViews || {};
+  const days = (data?.days || []).map(day => ({
+    ...day, views: chartViews(day, selectedSection, since)
+  }));
+  const maxDailyViews = Math.max(1, ...days.map(day => day.views ?? 0));
+  const periodViews = days.reduce((sum, day) => sum + (day.views ?? 0), 0);
+  const total = selectedSection ? counts[selectedSection] || 0 : data?.summary.totalPageviews || 0;
+  const latestDay = days.at(-1)?.date;
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (chart) chart.scrollLeft = chart.scrollWidth;
+  }, [latestDay, selectedSection]);
 
   const recentVisitors = data?.recentVisitors || [];
   const visitorPageCount = Math.max(1, Math.ceil(recentVisitors.length / VISITOR_PAGE_SIZE));
@@ -167,33 +167,53 @@ export default function AdminAnalyticsPanel() {
         </div>
       </section>
 
-      <section className="grid gap-6">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="mb-5 flex items-center gap-2 border-b pb-3">
-            <TrendingUp className="h-5 w-5 text-[#0054A6]" />
-            <div>
-              <h3 className="text-sm font-black uppercase text-slate-800">14 ngày gần nhất</h3>
-              <p className="text-[10px] text-slate-400">Chiều cao cột biểu thị lượt xem trang.</p>
+      <section className="grid grid-cols-1 gap-6">
+        <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-5 w-5 text-[#0054A6]" />
+              <h3 className="text-sm font-black uppercase text-slate-800">Lượt xem theo mục</h3>
             </div>
+            <select
+              aria-label="Chọn mục để xem thống kê"
+              value={selectedSection}
+              onChange={event => setSelectedSection(event.target.value)}
+              className="min-h-11 w-full max-w-full cursor-pointer rounded-xl border border-blue-200 bg-blue-50 px-3 text-sm font-bold text-[#0054A6] focus:ring-2 focus:ring-blue-400 sm:w-72"
+            >
+              <option value="">Toàn website</option>
+              {Object.entries(sectionLabels).map(([path, label]) => (
+                <option key={path} value={path}>{label}{since ? ` · ${formatNumber(counts[path])} lượt` : ''}</option>
+              ))}
+            </select>
           </div>
-          <div className="flex h-56 items-end gap-2 overflow-x-auto pb-2">
-            {(data?.days || []).map(day => (
-              <div key={day.date} className="group flex min-w-[30px] flex-1 flex-col items-center justify-end gap-2">
-                <span className="text-[9px] font-black text-slate-500 opacity-0 transition-opacity group-hover:opacity-100">
-                  {day.pageviews}
+          <div aria-live="polite" className="my-4 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-xs font-medium text-slate-600">
+            <span className="text-base font-black text-[#0054A6]">{formatNumber(total)} lượt xem</span>
+            <span>14 ngày gần nhất <strong className="ml-1 text-slate-900">{formatNumber(periodViews)}</strong></span>
+            <span>Hôm nay <strong className="ml-1 text-slate-900">{formatNumber(days.at(-1)?.views ?? 0)}</strong></span>
+          </div>
+          <div ref={chartRef} className="flex items-end gap-1 overflow-x-auto pb-2 sm:gap-2">
+            {days.map(day => (
+              <div key={day.date} className="flex min-w-[35px] flex-1 flex-col items-center justify-end gap-1">
+                <span className="text-[11px] font-bold tabular-nums text-slate-700">
+                  {day.views === null ? '—' : formatNumber(day.views)}
                 </span>
                 <div
-                  className="w-full min-w-[18px] rounded-t-lg bg-gradient-to-t from-[#0054A6] to-cyan-400 shadow-sm transition-all group-hover:from-[#003b78] group-hover:to-[#FFF200]"
-                  style={{ height: `${Math.max(5, (day.pageviews / maxDailyViews) * 155)}px` }}
-                  title={`${day.date}: ${day.pageviews} lượt xem, ${day.visitors} khách`}
+                  className="w-full rounded-t-md bg-gradient-to-t from-[#0054A6] to-cyan-400"
+                  style={{ height: day.views ? `${Math.max(4, (day.views / maxDailyViews) * 130)}px` : '0px' }}
+                  title={day.views === null ? 'Chưa có dữ liệu' : `${day.date}: ${day.views} lượt xem${selectedSection ? '' : `, ${day.visitors} khách`}`}
                 />
-                <span className="text-[9px] font-bold text-slate-400">{day.date.slice(8, 10)}/{day.date.slice(5, 7)}</span>
+                <span className="w-full border-t border-slate-200 pt-1 text-center text-[10px] font-bold text-slate-500">{day.date.slice(8, 10)}/{day.date.slice(5, 7)}</span>
               </div>
             ))}
           </div>
+          {selectedSection && (
+            <p className="mt-2 text-xs text-slate-500">
+              {since ? `Đếm riêng từ ${since.split('-').reverse().join('/')}. Dấu — là ngày chưa có dữ liệu.` : 'Đang chờ lượt xem đầu tiên để bắt đầu thống kê theo mục.'}
+            </p>
+          )}
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-4 flex flex-col gap-2 border-b pb-3 sm:flex-row sm:items-end sm:justify-between">
             <div className="flex items-center gap-2">
               <Laptop className="h-5 w-5 text-[#0054A6]" />
@@ -225,7 +245,7 @@ export default function AdminAnalyticsPanel() {
                   const lastSeen = Date.parse(visitor.lastSeenAt);
                   const active = Number.isFinite(lastSeen) && Date.now() - lastSeen <= ACTIVE_VISITOR_WINDOW_MS;
                   const activities = (visitor.recentActivities || []).filter(activity => activity?.at).slice(-4).reverse();
-                  const viewedPaths = Array.from(new Set(visitor.viewedPaths?.length ? visitor.viewedPaths : [visitor.currentPath])).filter(Boolean);
+                  const viewedPaths = Array.from(new Set<string>(visitor.viewedPaths?.length ? visitor.viewedPaths : [visitor.currentPath])).filter(Boolean);
                   return <tr key={visitor.visitorCode} className="hover:bg-blue-50/40">
                     <td className="px-3 py-3 font-black text-[#0054A6]">
                       <span className="block">{visitor.visitorName || 'Khách ẩn danh'}</span>

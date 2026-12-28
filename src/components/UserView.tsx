@@ -322,7 +322,7 @@ export default function UserView({
             '',
             nextHash
           );
-          window.dispatchEvent(new Event('vovinam:section-view'));
+          window.dispatchEvent(new Event('vovinam:section-scroll'));
         }
       });
     };
