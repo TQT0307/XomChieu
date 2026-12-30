@@ -118,14 +118,14 @@ const normalizeSocialUrl = (platform: SocialPlatform, value?: string) => {
 
 const TRAINING_COURSES = [
   {
-    id: 'fundamentals' as const,
-    name: 'Kỹ thuật căn bản',
-    description: 'Xây nền tảng tấn, quyền và các kỹ thuật Vovinam.'
-  },
-  {
     id: 'self-defense-competition' as const,
     name: 'Tự vệ – thi đấu đối kháng',
     description: 'Rèn phản xạ tự vệ và kỹ năng thi đấu đối kháng.'
+  },
+  {
+    id: 'fundamentals' as const,
+    name: 'Kỹ thuật căn bản',
+    description: 'Xây nền tảng tấn, quyền và các kỹ thuật Vovinam.'
   }
 ];
 
@@ -435,7 +435,7 @@ export default function UserView({
   
   const [searchCoachQuery, setSearchCoachQuery] = useState<string>('');
   const [searchMemberQuery, setSearchMemberQuery] = useState<string>('');
-  const [activeTrainingCourse, setActiveTrainingCourse] = useState<'fundamentals' | 'self-defense-competition'>('fundamentals');
+  const [activeTrainingCourse, setActiveTrainingCourse] = useState(TRAINING_COURSES[0].id);
   const clubById = useMemo(
     () => new Map(clubs.map(item => [item.id, item])),
     [clubs]
@@ -1987,6 +1987,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
                   <button
                     key={course.id}
                     type="button"
+                    aria-pressed={isActive}
                     onClick={() => setActiveTrainingCourse(course.id)}
                     className={`group flex min-h-28 items-center gap-4 rounded-2xl border p-4 text-left transition-all ${
                       isActive
