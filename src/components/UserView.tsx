@@ -1,8 +1,8 @@
 import React, { lazy, Suspense, useMemo, useState, useEffect } from 'react';
 import { 
-  ChevronLeft, ChevronRight, Award, Calendar, MapPin, Play, 
-  User, CheckCircle, ShieldCheck, Mail, Phone, Clock, Swords, ExternalLink,
-  Info, Newspaper, GraduationCap
+  ChevronLeft, ChevronRight, Calendar, MapPin, Play,
+  User, ShieldCheck, Mail, Phone, Clock, Swords, ExternalLink,
+  GraduationCap
 } from 'lucide-react';
 import { 
   Category, Article, Member, Coach, Achievement, Tournament, Club, Highlight, WebConfig, compareTournamentsByStatus, getBeltStyle, getNormalizedTournamentStatus, parseBeltRank
@@ -129,46 +129,8 @@ const TRAINING_COURSES = [
   }
 ];
 
-interface UserViewProps {
-  categories: Category[];
-  articles: Article[];
-  members: Member[];
-  coaches: Coach[];
-  achievements: Achievement[];
-  tournaments: Tournament[];
-  clubs: Club[];
-  highlights: Highlight[];
-  webConfig: WebConfig;
-  onSelectArticle: (article: Article) => void;
-  onSelectHighlight: (highlight: Highlight) => void;
-  onSelectClub: (club: Club) => void;
-  onSelectTournament: (tournament: Tournament) => void;
-  onSelectAchievement: (achievement: Achievement) => void;
-  onSelectCoach: (coach: Coach) => void;
-  activeNavSection: string;
-  setActiveNavSection: (secId: string) => void;
-}
-
-export default function UserView({
-  categories,
-  articles,
-  members,
-  coaches,
-  achievements,
-  tournaments,
-  clubs,
-  highlights,
-  webConfig,
-  onSelectArticle,
-  onSelectHighlight,
-  onSelectClub,
-  onSelectTournament,
-  onSelectAchievement,
-  onSelectCoach,
-  activeNavSection,
-  setActiveNavSection
-}: UserViewProps) {
-
+// Keep the carousel timer independent of the long lists below it.
+function HeroCarousel({ webConfig }: { webConfig: WebConfig }) {
   // Auto-sliding banners from webConfig or defaults
   const banners = useMemo(() => webConfig.banners && webConfig.banners.length > 0
     ? webConfig.banners
@@ -210,8 +172,218 @@ export default function UserView({
         }
       ], [webConfig.banners]);
 
+  const bannerRef = React.useRef<HTMLElement>(null);
   const [currentBanner, setCurrentBanner] = useState(0);
   const safeCurrentBanner = currentBanner >= banners.length ? 0 : currentBanner;
+
+  // Decode the next slide before it becomes visible so transitions do not wait
+  // for image loading on slower connections.
+  useEffect(() => {
+    if (banners.length < 2) return;
+    const nextIndex = (safeCurrentBanner + 1) % banners.length;
+    const preloadImage = new Image();
+    preloadImage.src = resolveBannerImage(banners[nextIndex]?.image);
+  }, [safeCurrentBanner, banners]);
+
+  useEffect(() => {
+    if (banners.length < 2 || !bannerRef.current) return;
+    let visible = true;
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+    });
+    observer.observe(bannerRef.current);
+    const timer = setInterval(() => {
+      if (!visible || document.hidden) return;
+      setCurrentBanner((prev) => (prev + 1) % banners.length);
+    }, 3500);
+    return () => {
+      clearInterval(timer);
+      observer.disconnect();
+    };
+  }, [banners.length]);
+
+  const nextBanner = () => {
+    setCurrentBanner((prev) => (prev + 1) % banners.length);
+  };
+
+  const prevBanner = () => {
+    setCurrentBanner((prev) => (prev - 1 + banners.length) % banners.length);
+  };
+  const bannerTouchStartXRef = React.useRef<number | null>(null);
+  const handleBannerTouchStart = (event: React.TouchEvent<HTMLElement>) => {
+    bannerTouchStartXRef.current = event.touches[0]?.clientX ?? null;
+  };
+  const handleBannerTouchEnd = (event: React.TouchEvent<HTMLElement>) => {
+    const startX = bannerTouchStartXRef.current;
+    const endX = event.changedTouches[0]?.clientX;
+    bannerTouchStartXRef.current = null;
+    if (startX == null || endX == null) return;
+    const distance = endX - startX;
+    if (Math.abs(distance) < 50) return;
+    if (distance < 0) nextBanner();
+    else prevBanner();
+  };
+
+  const configHeight = webConfig.bannerHeight || 'medium';
+  // A fixed aspect ratio gives the banner the exact same crop on phone, tablet
+  // and desktop. These ratios are also used by the admin preview.
+  const carouselAspectClass =
+    configHeight === 'short' ? 'aspect-[18/5]' :
+    configHeight === 'large' ? 'aspect-[72/31]' :
+    'aspect-[72/25]'; // medium (default)
+
+  return (
+    <section
+      className={`vovinam-banner-stage relative w-full ${carouselAspectClass} touch-pan-y select-none bg-slate-950 overflow-hidden z-10`}
+      id="section-hero-carousel"
+      ref={bannerRef}
+      onTouchStart={handleBannerTouchStart}
+      onTouchEnd={handleBannerTouchEnd}
+    >
+      {/* Carousel slide track */}
+      <div key={banners[safeCurrentBanner]?.id || safeCurrentBanner} className="vovinam-banner-slide absolute inset-0">
+        <img
+          src={resolveBannerImage(banners[safeCurrentBanner]?.image)}
+          alt="Vovinam Slide"
+          className="vovinam-banner-image w-full h-full object-cover opacity-100"
+          style={{ objectPosition: getBannerObjectPosition(banners[safeCurrentBanner]?.position), transform: `scale(${Math.min(180, Math.max(100, banners[safeCurrentBanner]?.zoom || 100)) / 100})` }}
+          loading="eager"
+          decoding="async"
+          fetchPriority="high"
+          referrerPolicy="no-referrer"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-black/35"></div>
+        <div className="vovinam-banner-light pointer-events-none absolute inset-0" aria-hidden="true" />
+      </div>
+
+      {/* Lightweight glass navigation controls keep the photo unobstructed. */}
+      <button
+        type="button"
+        onClick={prevBanner}
+        aria-label="Xem banner trước"
+        className="vovinam-banner-nav group absolute left-[clamp(0.65rem,2vw,2rem)] top-1/2 z-20 -translate-y-1/2 cursor-pointer rounded-[1.15rem] border border-white/25 bg-slate-950/15 p-1.5 text-white opacity-45 shadow-[0_8px_24px_rgba(0,0,0,0.16)] backdrop-blur-sm transition duration-300 hover:-translate-x-1 hover:border-[#FFF200]/80 hover:bg-[#0054A6]/75 hover:text-[#FFF200] hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FFF200]/50 sm:p-2"
+      >
+        <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] transition duration-300 group-hover:border-[#FFF200]/35 group-hover:bg-white/15 sm:h-11 sm:w-11">
+          <ChevronLeft className="h-5 w-5 stroke-[2.6] transition-transform duration-300 group-hover:-translate-x-0.5 sm:h-6 sm:w-6" />
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={nextBanner}
+        aria-label="Xem banner tiếp theo"
+        className="vovinam-banner-nav group absolute right-[clamp(0.65rem,2vw,2rem)] top-1/2 z-20 -translate-y-1/2 cursor-pointer rounded-[1.15rem] border border-white/25 bg-slate-950/15 p-1.5 text-white opacity-45 shadow-[0_8px_24px_rgba(0,0,0,0.16)] backdrop-blur-sm transition duration-300 hover:translate-x-1 hover:border-[#FFF200]/80 hover:bg-[#0054A6]/75 hover:text-[#FFF200] hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FFF200]/50 sm:p-2"
+      >
+        <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] transition duration-300 group-hover:border-[#FFF200]/35 group-hover:bg-white/15 sm:h-11 sm:w-11">
+          <ChevronRight className="h-5 w-5 stroke-[2.6] transition-transform duration-300 group-hover:translate-x-0.5 sm:h-6 sm:w-6" />
+        </span>
+      </button>
+
+      {/* Carousel indicators */}
+      <div className="absolute bottom-[clamp(0.5rem,2.2vw,2rem)] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/20 bg-slate-950/30 px-2.5 py-2 shadow-lg backdrop-blur-md sm:gap-2">
+        {banners.map((_, idx) => (
+          <button
+            key={idx}
+            onClick={() => setCurrentBanner(idx)}
+className={`h-2 rounded-full border border-white/25 transition-all duration-500 cursor-pointer ${safeCurrentBanner === idx ? 'w-9 bg-[#FFF200] shadow-[0_0_14px_rgba(255,242,0,0.65)]' : 'w-2 bg-white/45 hover:scale-125 hover:bg-white/80'}`}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ContactRegistration({ clubs }: { clubs: Club[] }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const openedRef = React.useRef(false);
+
+  useEffect(() => {
+    const section = document.getElementById('section-contact');
+    if (!section) return;
+
+    // Opening the dialog locks page scrolling. Wait until the visitor stops
+    // inside Contact, and cancel if they scroll past or reverse direction.
+    let timer: number | undefined;
+    const cancelPending = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('scroll', waitForRest);
+    };
+    const open = () => {
+      cancelPending();
+      openedRef.current = true;
+      setIsOpen(true);
+    };
+    function waitForRest() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(open, 300);
+    }
+
+    const observer = new IntersectionObserver(([entry]) => {
+      cancelPending();
+      if (!entry.isIntersecting) {
+        openedRef.current = false;
+        return;
+      }
+      if (openedRef.current) return;
+      window.addEventListener('scroll', waitForRest, { passive: true });
+      waitForRest();
+    }, {
+      // Do not trigger when only the edge of Contact is visible below Clubs.
+      rootMargin: '-30% 0px -55% 0px'
+    });
+    observer.observe(section);
+    window.addEventListener('vovinam-open-training-registration', open);
+    return () => {
+      cancelPending();
+      observer.disconnect();
+      window.removeEventListener('vovinam-open-training-registration', open);
+    };
+  }, []);
+
+  return (
+    <Suspense fallback={null}>
+      <TrainingRegistrationModal clubs={clubs} isOpen={isOpen} onClose={() => setIsOpen(false)} />
+    </Suspense>
+  );
+}
+
+interface UserViewProps {
+  categories: Category[];
+  articles: Article[];
+  members: Member[];
+  coaches: Coach[];
+  achievements: Achievement[];
+  tournaments: Tournament[];
+  clubs: Club[];
+  highlights: Highlight[];
+  webConfig: WebConfig;
+  onSelectArticle: (article: Article) => void;
+  onSelectHighlight: (highlight: Highlight) => void;
+  onSelectClub: (club: Club) => void;
+  onSelectTournament: (tournament: Tournament) => void;
+  onSelectAchievement: (achievement: Achievement) => void;
+  onSelectCoach: (coach: Coach) => void;
+  setActiveNavSection: (secId: string) => void;
+}
+
+function UserView({
+  categories,
+  articles,
+  members,
+  coaches,
+  achievements,
+  tournaments,
+  clubs,
+  highlights,
+  webConfig,
+  onSelectArticle,
+  onSelectHighlight,
+  onSelectClub,
+  onSelectTournament,
+  onSelectAchievement,
+  onSelectCoach,
+  setActiveNavSection
+}: UserViewProps) {
+
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
 
   const openMemberDetail = (member: Member) => {
@@ -247,28 +419,10 @@ export default function UserView({
     };
   }, [members]);
 
-  // Decode the next slide before it becomes visible so transitions do not wait
-  // for image loading on slower connections.
   useEffect(() => {
-    if (banners.length < 2) return;
-    const nextIndex = (safeCurrentBanner + 1) % banners.length;
-    const preloadImage = new Image();
-    preloadImage.src = resolveBannerImage(banners[nextIndex]?.image);
-  }, [safeCurrentBanner, banners]);
-
-  const navSections = [
-    { id: 'section-about', name: 'Giới thiệu', icon: <Info className="w-3.5 h-3.5" /> },
-    { id: 'section-news', name: 'Tin tức', icon: <Newspaper className="w-3.5 h-3.5" /> },
-    { id: 'section-tournaments', name: 'Giải đấu', icon: <Swords className="w-3.5 h-3.5" /> },
-    { id: 'section-highlights', name: 'Highlights', icon: <Play className="w-3.5 h-3.5" /> },
-    { id: 'section-achievements', name: 'Thành tích', icon: <Award className="w-3.5 h-3.5" /> },
-    { id: 'section-coaches', name: 'Ban huấn luyện', icon: <User className="w-3.5 h-3.5" /> },
-    { id: 'section-members', name: 'Môn sinh', icon: <CheckCircle className="w-3.5 h-3.5" /> },
-    { id: 'section-clubs', name: 'Điểm tập', icon: <MapPin className="w-3.5 h-3.5" /> },
-    { id: 'section-contact', name: 'Liên hệ', icon: <Mail className="w-3.5 h-3.5" /> }
-  ];
-
-  useEffect(() => {
+    const sections = Array.from(document.querySelectorAll<HTMLElement>(
+      '#vovinam-user-root > section[id^="section-"]:not(#section-hero-carousel)'
+    ));
     let frameId: number | null = null;
     const handleScroll = () => {
       if (frameId !== null) return;
@@ -283,8 +437,7 @@ export default function UserView({
         // for it to touch a fixed 160px line. This keeps the active menu
         // accurate on tall desktop screens as well as compact mobile screens.
         const activationOffset = Math.max(160, Math.min(window.innerHeight * 0.4, 360));
-        const scrollPosition = window.scrollY + activationOffset;
-        let visibleSectionId = navSections[0].id;
+        let visibleSectionId = 'section-about';
 
         const documentElement = document.documentElement;
         const isNearPageBottom =
@@ -293,10 +446,8 @@ export default function UserView({
         // Use the last section whose top edge has passed the sticky header.
         // This also covers spacing between sections, where the previous
         // height-based calculation could leave the URL on an older section.
-        for (const section of navSections) {
-          const el = document.getElementById(section.id);
-          if (!el) continue;
-          if (scrollPosition >= el.offsetTop) {
+        for (const section of sections) {
+          if (section.getBoundingClientRect().top <= activationOffset) {
             visibleSectionId = section.id;
           } else {
             break;
@@ -310,13 +461,12 @@ export default function UserView({
           visibleSectionId = 'section-contact';
         }
 
-        setActiveNavSection(visibleSectionId);
-
         // Scrolling must keep the shareable URL and highlighted menu item in
         // sync. replaceState avoids filling browser history on every scroll;
         // explicit menu clicks still use pushState in Header.tsx.
         const nextHash = `#${visibleSectionId}`;
         if (window.location.hash !== nextHash) {
+          setActiveNavSection(visibleSectionId);
           window.history.replaceState(
             { ...(window.history.state || {}), vovinamSection: visibleSectionId },
             '',
@@ -334,57 +484,6 @@ export default function UserView({
       if (frameId !== null) window.cancelAnimationFrame(frameId);
     };
   }, [setActiveNavSection]);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentBanner((prev) => (prev + 1) % banners.length);
-    }, 3500);
-    return () => clearInterval(timer);
-  }, [banners.length]);
-
-  const nextBanner = () => {
-    setCurrentBanner((prev) => (prev + 1) % banners.length);
-  };
-
-  const prevBanner = () => {
-    setCurrentBanner((prev) => (prev - 1 + banners.length) % banners.length);
-  };
-  const bannerTouchStartXRef = React.useRef<number | null>(null);
-  const handleBannerTouchStart = (event: React.TouchEvent<HTMLElement>) => {
-    bannerTouchStartXRef.current = event.touches[0]?.clientX ?? null;
-  };
-  const handleBannerTouchEnd = (event: React.TouchEvent<HTMLElement>) => {
-    const startX = bannerTouchStartXRef.current;
-    const endX = event.changedTouches[0]?.clientX;
-    bannerTouchStartXRef.current = null;
-    if (startX == null || endX == null) return;
-    const distance = endX - startX;
-    if (Math.abs(distance) < 50) return;
-    if (distance < 0) nextBanner();
-    else prevBanner();
-  };
-
-  // Open only from Contact navigation or when Contact newly enters view.
-  const [isRegistrationOpen, setIsRegistrationOpen] = useState(false);
-  const contactWasVisibleRef = React.useRef(false);
-  useEffect(() => {
-    const openFromNavigation = () => setIsRegistrationOpen(true);
-    window.addEventListener('vovinam-open-training-registration', openFromNavigation);
-    const section = document.getElementById('section-contact');
-    if (!section) return () => window.removeEventListener('vovinam-open-training-registration', openFromNavigation);
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting && !contactWasVisibleRef.current) setIsRegistrationOpen(true);
-      contactWasVisibleRef.current = entry.isIntersecting;
-    }, {
-      threshold: 0,
-      // Trigger only when Contact reaches the reading area near the middle of
-      // the screen. Merely navigating to the preceding Clubs section must not
-      // open the registration form because Contact peeks into the viewport.
-      rootMargin: '-30% 0px -55% 0px'
-    });
-    observer.observe(section);
-    return () => { observer.disconnect(); window.removeEventListener('vovinam-open-training-registration', openFromNavigation); };
-  }, []);
 
   // News category filter tab selection state
   const categoryScrollRef = React.useRef<HTMLDivElement>(null);
@@ -661,20 +760,12 @@ export default function UserView({
       meta: [item.rank, item.birthYear].filter(Boolean).join(' • ')
     })), [members]);
 
-  const configHeight = webConfig.bannerHeight || 'medium';
   const zaloPhoneMatch = String(webConfig.phone || '').match(/(?:\+?84|0)(?:[\s.-]?\d){8,9}(?![\s.-]?\d)/);
   const zaloPhone = zaloPhoneMatch ? zaloPhoneMatch[0].replace(/\D/g, '') : '';
   const facebookUrl = normalizeSocialUrl('facebook', webConfig.facebook);
   const instagramUrl = normalizeSocialUrl('instagram', webConfig.instagram);
   const threadsUrl = normalizeSocialUrl('threads', webConfig.threads);
   const tiktokUrl = normalizeSocialUrl('tiktok', webConfig.tiktok);
-  // A fixed aspect ratio gives the banner the exact same crop on phone, tablet
-  // and desktop. These ratios are also used by the admin preview.
-  const carouselAspectClass =
-    configHeight === 'short' ? 'aspect-[18/5]' :
-    configHeight === 'large' ? 'aspect-[72/31]' :
-    'aspect-[72/25]'; // medium (default)
-
   return (
     <div className="vovinam-dimensional-ui bg-[#f8fafc] min-h-screen text-slate-800 font-sans selection:bg-[#0054A6]/20" id="vovinam-user-root">
       
@@ -693,62 +784,7 @@ export default function UserView({
         />
       </div>
 
-      {/* 1. BANNER TỰ CHUYỂN ĐỘNG */}
-      <section
-        className={`vovinam-banner-stage relative w-full ${carouselAspectClass} touch-pan-y select-none bg-slate-950 overflow-hidden z-10`}
-        id="section-hero-carousel"
-        onTouchStart={handleBannerTouchStart}
-        onTouchEnd={handleBannerTouchEnd}
-      >
-        {/* Carousel slide track */}
-        <div key={banners[safeCurrentBanner]?.id || safeCurrentBanner} className="vovinam-banner-slide absolute inset-0">
-          <img 
-            src={resolveBannerImage(banners[safeCurrentBanner]?.image)} 
-            alt="Vovinam Slide" 
-            className="vovinam-banner-image w-full h-full object-cover opacity-100"
-            style={{ objectPosition: getBannerObjectPosition(banners[safeCurrentBanner]?.position), transform: `scale(${Math.min(180, Math.max(100, banners[safeCurrentBanner]?.zoom || 100)) / 100})` }}
-            loading="eager"
-            decoding="async"
-            fetchPriority="high"
-            referrerPolicy="no-referrer"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-black/35"></div>
-          <div className="vovinam-banner-light pointer-events-none absolute inset-0" aria-hidden="true" />
-        </div>
-
-        {/* Lightweight glass navigation controls keep the photo unobstructed. */}
-        <button
-          type="button"
-          onClick={prevBanner}
-          aria-label="Xem banner trước"
-          className="vovinam-banner-nav group absolute left-[clamp(0.65rem,2vw,2rem)] top-1/2 z-20 -translate-y-1/2 cursor-pointer rounded-[1.15rem] border border-white/25 bg-slate-950/15 p-1.5 text-white opacity-45 shadow-[0_8px_24px_rgba(0,0,0,0.16)] backdrop-blur-sm transition duration-300 hover:-translate-x-1 hover:border-[#FFF200]/80 hover:bg-[#0054A6]/75 hover:text-[#FFF200] hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FFF200]/50 sm:p-2"
-        >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] transition duration-300 group-hover:border-[#FFF200]/35 group-hover:bg-white/15 sm:h-11 sm:w-11">
-            <ChevronLeft className="h-5 w-5 stroke-[2.6] transition-transform duration-300 group-hover:-translate-x-0.5 sm:h-6 sm:w-6" />
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={nextBanner}
-          aria-label="Xem banner tiếp theo"
-          className="vovinam-banner-nav group absolute right-[clamp(0.65rem,2vw,2rem)] top-1/2 z-20 -translate-y-1/2 cursor-pointer rounded-[1.15rem] border border-white/25 bg-slate-950/15 p-1.5 text-white opacity-45 shadow-[0_8px_24px_rgba(0,0,0,0.16)] backdrop-blur-sm transition duration-300 hover:translate-x-1 hover:border-[#FFF200]/80 hover:bg-[#0054A6]/75 hover:text-[#FFF200] hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FFF200]/50 sm:p-2"
-        >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] transition duration-300 group-hover:border-[#FFF200]/35 group-hover:bg-white/15 sm:h-11 sm:w-11">
-            <ChevronRight className="h-5 w-5 stroke-[2.6] transition-transform duration-300 group-hover:translate-x-0.5 sm:h-6 sm:w-6" />
-          </span>
-        </button>
-
-        {/* Carousel indicators */}
-        <div className="absolute bottom-[clamp(0.5rem,2.2vw,2rem)] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/20 bg-slate-950/30 px-2.5 py-2 shadow-lg backdrop-blur-md sm:gap-2">
-          {banners.map((_, idx) => (
-            <button
-              key={idx}
-              onClick={() => setCurrentBanner(idx)}
-className={`h-2 rounded-full border border-white/25 transition-all duration-500 cursor-pointer ${safeCurrentBanner === idx ? 'w-9 bg-[#FFF200] shadow-[0_0_14px_rgba(255,242,0,0.65)]' : 'w-2 bg-white/45 hover:scale-125 hover:bg-white/80'}`}
-            />
-          ))}
-        </div>
-      </section>
+      <HeroCarousel webConfig={webConfig} />
 
       {/* Decorative Brand Ribbon to break monotony and space */}
       <section className="bg-gradient-to-r from-[#0054A6] via-[#003d7a] to-[#0054A6] text-white py-4 shadow-md relative z-20 border-y border-[#FFF200]/20">
@@ -2210,9 +2246,7 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
         </div>
       </section>
 
-      <Suspense fallback={null}>
-        <TrainingRegistrationModal clubs={clubs} isOpen={isRegistrationOpen} onClose={() => setIsRegistrationOpen(false)} />
-      </Suspense>
+      <ContactRegistration clubs={clubs} />
 
       {/* FOOTER */}
       <footer className="border-t border-slate-900 bg-slate-950 px-4 py-3 text-center">
@@ -2234,3 +2268,5 @@ className={`h-2 rounded-full border border-white/25 transition-all duration-500 
     </div>
   );
 }
+
+export default React.memo(UserView);

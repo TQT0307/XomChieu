@@ -704,7 +704,7 @@ export default function App() {
     }
   };
 
-  const handleSelectArticle = (article: Article) => {
+  const handleSelectArticle = React.useCallback((article: Article) => {
     const articleId = String(article.id);
     const optimisticViews = Math.max(0, Number(article.views) || 0) + 1;
 
@@ -761,38 +761,39 @@ export default function App() {
         // unavailable; normal polling will reconcile the displayed count.
         console.warn('Không thể đồng bộ lượt xem bài viết:', error);
       });
-  };
+  }, []);
 
-  const openArticleDetail = (article: Article) => {
+  // Highlighting a new section in the header should not re-render all cards.
+  const openArticleDetail = React.useCallback((article: Article) => {
     countedArticleRouteRef.current = `article:${String(article.id)}`;
     pushDetailRoute('article', article.title);
     handleSelectArticle(article);
-  };
+  }, [handleSelectArticle]);
 
-  const openHighlightDetail = (highlight: Highlight) => {
+  const openHighlightDetail = React.useCallback((highlight: Highlight) => {
     pushDetailRoute('highlight', highlight.title);
     setSelectedHighlight(highlight);
-  };
+  }, []);
 
-  const openClubDetail = (club: Club) => {
+  const openClubDetail = React.useCallback((club: Club) => {
     pushDetailRoute('club', club.name);
     setSelectedClub(club);
-  };
+  }, []);
 
-  const openTournamentDetail = (tournament: Tournament) => {
+  const openTournamentDetail = React.useCallback((tournament: Tournament) => {
     pushDetailRoute('tournament', tournament.name);
     setSelectedTournament(tournament);
-  };
+  }, []);
 
-  const openAchievementDetail = (achievement: Achievement) => {
+  const openAchievementDetail = React.useCallback((achievement: Achievement) => {
     pushDetailRoute('achievement', achievement.title);
     setSelectedAchievement(achievement);
-  };
+  }, []);
 
-  const openCoachDetail = (coach: Coach) => {
+  const openCoachDetail = React.useCallback((coach: Coach) => {
     pushDetailRoute('coach', coach.fullName);
     setSelectedCoach(coach);
-  };
+  }, []);
 
   const closeSelectedDetail = (
     kind: DetailKind,
@@ -990,7 +991,6 @@ export default function App() {
             onSelectTournament={openTournamentDetail}
             onSelectAchievement={openAchievementDetail}
             onSelectCoach={openCoachDetail}
-            activeNavSection={activeNavSection}
             setActiveNavSection={setActiveNavSection}
           />
           <VisitorNamePrompt />

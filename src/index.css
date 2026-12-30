@@ -126,30 +126,19 @@ body {
 .text-\[10px\] { font-size: 0.75rem; line-height: 1rem; }
 .text-\[11px\] { font-size: 0.8125rem; line-height: 1.125rem; }
 
-/* Defer paint/layout work for long public sections until they approach the
-   viewport. The hero remains immediate so logo and banner are never delayed. */
+/* Keep real section and carousel heights even off screen. Estimated heights
+   shift the document and its navigation anchors while the user scrolls. */
 #vovinam-user-root > section:not(#section-hero-carousel) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 760px;
+  contain: layout paint;
 }
 
-/* Horizontal carousels can contain hundreds of records over time. Off-screen
-   cards keep their scroll size but do not consume paint time. */
-#vovinam-user-root .snap-start {
-  content-visibility: auto;
-  contain-intrinsic-size: 320px 300px;
-}
-
-/* Achievement cards use two fixed rows. Do not let the generic lazy-paint
-   placeholder change their height while images/content are being rendered. */
+/* Achievement cards use two fixed rows. */
 #section-achievements .achievements-carousel-grid {
   grid-template-rows: repeat(2, 180px);
   grid-auto-rows: 180px;
 }
 
 #section-achievements .achievement-card {
-  content-visibility: visible;
-  contain-intrinsic-size: none;
   height: 180px;
   min-height: 180px;
   max-height: 180px;
@@ -166,10 +155,6 @@ body {
     min-height: 190px;
     max-height: 190px;
   }
-}
-
-img {
-  content-visibility: auto;
 }
 
 /*
@@ -427,7 +412,6 @@ select {
 #vovinam-user-root .snap-start,
 #section-contact a,
 .vovinam-depth-card {
-  transform-style: preserve-3d;
   box-shadow:
     0 18px 38px rgba(15, 23, 42, 0.10),
     0 3px 8px rgba(15, 23, 42, 0.08),
@@ -597,4 +581,4 @@ select {
   .training-form-scrollbar::-webkit-scrollbar {
     width: 4px;
   }
-}`r`n
+}
